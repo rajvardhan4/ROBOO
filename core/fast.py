@@ -17,7 +17,7 @@ from core.hindi import romanise
 
 # Tools that only look things up - repeating them changes nothing on the PC.
 READ_ONLY = {"web_search", "get_weather", "system_status", "list_files", "read_file",
-             "look_at_screen", "wait"}
+             "look_at_screen", "wait", "screen_items"}
 
 _FAIL = ("failed", "could not", "not found", "unknown tool", "bad arguments",
          "declined", "not available")
@@ -78,7 +78,11 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         return f"Brightness {lv} percent kar di." if hi else f"Brightness set to {lv} percent."
     if name == "power" and args.get("action") == "lock":
         return "PC lock kar diya." if hi else "Locked."
-    if name in ("type_text", "press_keys"):
+    if name == "click":
+        m = re.match(r"Clicked [\w ]+? '(.+?)' in ", out)
+        what = m.group(1)[:50] if m else ""
+        return f"{what} daba diya." if hi else f"Clicked {what}."
+    if name in ("type_text", "press_keys", "scroll", "window"):
         return "Ho gaya." if hi else "Done."
     return None
 
@@ -130,6 +134,11 @@ _OPEN_TAIL = (r"(?:ko\s+)?(?:kholo|khol do|khol de|khol|open karo|open kar do|op
 _KNOWN = set(tools._APP_ALIASES) | set(tools._WEB_APPS) | set(tools._BROWSERS)
 
 
+_KEYS = {"enter", "escape", "esc", "tab", "space", "backspace", "delete", "ctrl", "alt", "shift", "win", "home",
+         "end", "pageup", "pagedown", "up", "down", "left", "right", *(f"f{i}" for i in range(1, 13)),
+         *"abcdefghijklmnopqrstuvwxyz0123456789"}
+
+
 def _clean(text: str, nick: str) -> str:
     t = _plain(text)
     words = [w for w in (nick.lower(), "please", "plz", "zara", "jaldi", "hey", "ok", "okay")
@@ -162,6 +171,19 @@ def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
         if target in _KNOWN:
             return "open_app", {"name": target}
         return None
+
+    m = (re.fullmatch(r"(?:thoda |page )?(neeche|niche|upar|uper|down|up)(?: (?:ki taraf|ko))?(?: (?:scroll|jao))(?: (?:karo|kar do))?", t)
+         or re.fullmatch(r"scroll (?:karo )?(neeche|niche|upar|uper|down|up)(?: (?:karo|kar do))?", t))
+    if m:
+        return "scroll", {"direction": "up" if m.group(1) in ("upar", "uper", "up") else "down"}
+    m = (re.fullmatch(r"(.+?) (?:(?:wala |vala )?(?:button|link|tab|key) )?(?:ko |par |pe )?(?:click (?:karo|kar do)|dabao|daba do|press karo)", t)
+         or re.fullmatch(r"(?:click|press|tap)(?: on)?(?: the)? (.+?)(?: button| link| tab| key)?", t))
+    if m:
+        what = m.group(1)
+        keys = [k for k in re.split(r"\s*\+\s*|\s+", what)]
+        if all(k in _KEYS for k in keys):
+            return "press_keys", {"keys": "+".join(keys)}
+        return "click", {"target": what}
 
     # "volume 50" sets it; "volume 20 badha do" changes it by 20.
     m = re.fullmatch(r"(?:volume|awaaz|awaz)\s*(?:ko\s*)?(\d{1,3})?\s*(?:%|percent)?\s*(?:se\s*)?"

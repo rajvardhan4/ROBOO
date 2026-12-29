@@ -112,9 +112,11 @@ class Listener:
         self.paused = False      # assistant is speaking - ignore the mic
         self.device_name = ""
         self.ok = False
+        self.hearing = False     # a sentence is being spoken or recognised right now
         self._q: queue.Queue = queue.Queue()
         self._stream = None
         self._armed_at = 0.0
+        self._recognising = False
 
     # -- device ------------------------------------------------------------
     def _candidates(self):
@@ -185,7 +187,10 @@ class Listener:
             if self.armed and not speaking and time.time() - self._armed_at > 8:
                 self.armed = False                      # nobody spoke - give up
                 self.on_state("IDLE")
+            if speaking:
+                self.hearing = True
             if not capturing:
+                self.hearing = self._recognising
                 floor = 0.95 * floor + 0.05 * rms
                 speaking, frames, pre = False, [], []
                 continue
@@ -204,13 +209,20 @@ class Listener:
                 audio, speaking, frames, pre = b"".join(frames), False, [], []
                 if len(audio) > RATE * 2 * 0.4:
                     pressed, self.armed = self.armed, False
+                    self._recognising = self.hearing = True
                     threading.Thread(target=self._recognise, args=(audio, pressed),
                                      daemon=True).start()
 
     def _recognise(self, audio: bytes, pressed: bool):
         """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""
-        import speech_recognition as sr
         self.on_state("RECOGNISING")
+        try:
+            self._recognise_now(audio, pressed)
+        finally:
+            self._recognising = self.hearing = False
+
+    def _recognise_now(self, audio: bytes, pressed: bool):
+        import speech_recognition as sr
         try:
             rec = sr.Recognizer()
             rec.operation_timeout = 12

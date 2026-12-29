@@ -466,6 +466,8 @@ input, select { font-family: var(--font-b); }
 .warn-ico { font-size: 46px; color: rgb(var(--bad)); text-shadow: 0 0 20px rgb(var(--bad)); animation: pulse 1s infinite; }
 .confirm-title { font-family: var(--font-h); font-weight: 800; font-size: 20px; letter-spacing: 5px; color: #fff; margin: 6px 0 12px; }
 .confirm-detail { font-family: var(--font-m); font-size: 14px; color: #ffe3e8; white-space: pre-wrap; padding: 12px; background: rgba(var(--bad), .1); border-left: 2px solid rgb(var(--bad)); text-align: left; user-select: text; }
+.confirm-say { margin-top: 14px; font-family: var(--font-h); font-size: 15px; letter-spacing: 2px; color: #fff; }
+.confirm-say b { font-size: 34px; color: rgb(var(--ok)); text-shadow: 0 0 14px rgb(var(--ok)); vertical-align: middle; }
 .confirm-note { font-size: 13px; color: rgba(255, 220, 225, .65); margin-top: 10px; }
 .confirm-card .setup-actions { justify-content: center; }
 .memory-card { width: min(640px, 92vw); max-height: 80vh; display: flex; flex-direction: column; }

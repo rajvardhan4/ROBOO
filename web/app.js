@@ -220,7 +220,7 @@ const NX = {
     if (!part) { this.playing = false; this.fakeSpeak = false; return; }   // still being written
     u.busy = true;
     this.subtitle(part.text);
-    const after = () => { if (this.utt !== u || u.done) return; u.busy = false; u.next++; this.playNext(); };
+    const after = () => { if (this.utt !== u || u.done) return; if (part.ask) this.api.question_spoken(); u.busy = false; u.next++; this.playNext(); };
     if (part.audio) {
       const a = new Audio("data:audio/mpeg;base64," + part.audio);
       this.audio = a;
@@ -301,6 +301,7 @@ const NX = {
   showConfirm(ev) {
     this.confirmId = ev.id;
     $("cTitle").textContent = ev.title; $("cDetail").textContent = ev.detail;
+    $("cCode").textContent = ev.code || ""; $("cSay").style.display = ev.code ? "" : "none";
     document.activeElement?.blur();        // no stray key press may land on a button
     $("confirm").classList.add("show");
   },

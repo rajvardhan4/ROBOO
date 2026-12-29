@@ -17,7 +17,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import fast, hindi, history, providers, reminders, tools, winutil  # noqa: E402
+from core import fast, hindi, history, providers, reminders, screen, tools  # noqa: E402
 
 CFG = {"nickname": "Nova", "language": "hi-IN"}
 KEY = "sk-test-1234567890abcdef"
@@ -25,7 +25,7 @@ KEY = "sk-test-1234567890abcdef"
 
 class Tools(unittest.TestCase):
     def setUp(self):
-        self.asked, self.answer = [], False
+        self.asked, self.answer, self.box = [], False, ("", False)
         tools.ctx.confirm = lambda t, d: (self.asked.append(t), self.answer)[1]
         tools.ctx.emit = lambda *_: None
         tools.ctx.private = False
@@ -100,6 +100,8 @@ class Tools(unittest.TestCase):
         with mock.patch.object(w, "target", lambda: 1), mock.patch.object(w, "title", lambda h: "T"), \
                 mock.patch.object(w, "process", lambda h: app), \
                 mock.patch.object(w, "focus", lambda h: True), \
+                mock.patch.object(w, "foreground", lambda: 1), \
+                mock.patch.object(tools.screen, "focused", lambda: self.box), \
                 mock.patch("pyautogui.hotkey") as hk, mock.patch.object(tools, "_paste") as paste:
             out = tools.execute(*call)
         return out, hk.called or paste.called
@@ -119,6 +121,50 @@ class Tools(unittest.TestCase):
             out, sent = self._keys("firefox", ("type_text", {"text": "hello"}))
         self.assertTrue(fast.failed(out))
         self.assertFalse(sent)
+
+    def test_enter_in_a_search_box_and_password_box(self):
+        self.box = ("Search with Google or enter address", False)
+        self.assertTrue(self._keys("firefox", ("press_keys", {"keys": "enter"}))[1])
+        self.assertFalse(self._keys("cmd", ("press_keys", {"keys": "enter"}))[1])
+        self.box = ("Password", True)
+        self.assertFalse(self._keys("firefox", ("type_text", {"text": "x"}))[1])
+
+    def _click(self, target, items, app="firefox", covered=False, vision=None, **k):
+        w = tools.winutil
+        with mock.patch.object(w, "target", lambda: 1), mock.patch.object(w, "title", lambda h: "T"), \
+                mock.patch.object(w, "process", lambda h: app), mock.patch.object(w, "focus", lambda h: True), \
+                mock.patch.object(w, "is_at", lambda *a: not covered), \
+                mock.patch.object(tools.screen, "items", lambda h: items), \
+                mock.patch.object(tools, "_window_picture", lambda h: ("img", (100, 50), 2.0)), \
+                mock.patch.object(tools.ctx, "vision", vision), mock.patch("pyautogui.click") as c:
+            out = tools.execute("click", {"target": target, **k})
+        return out, c.call_args.args if c.called else None
+
+    ITEMS = [screen.Item("Home", "link", (0, 0, 20, 10)), screen.Item("Send", "button", (100, 0, 140, 20)),
+             screen.Item("Cat video", "link", (0, 100, 40, 120)), screen.Item("Cat video", "link", (0, 200, 40, 220)),
+             screen.Item("How to send money home safely", "link", (0, 300, 40, 320))]
+
+    def test_click_by_name(self):
+        self.assertEqual(self._click("home", self.ITEMS)[1], (10, 5))
+        self.assertEqual(self._click("cat video", self.ITEMS, nth=2)[1], (20, 210))
+        self.assertEqual(self._click("money home safely", self.ITEMS)[1], (20, 310))
+        self.assertEqual(self.asked, [])
+        self.assertTrue(fast.failed(self._click("zebra", self.ITEMS)[0]))
+        self.assertIsNone(self._click("home", self.ITEMS, covered=True)[1])
+
+    def test_risky_clicks_ask(self):
+        self.assertIsNone(self._click("send", self.ITEMS)[1])
+        self.assertIsNone(self._click("home", self.ITEMS, app="powershell")[1])
+        self.assertEqual(self.asked, ["CLICK", "CLICK"])
+        self.answer = True
+        self.assertEqual(self._click("send", self.ITEMS)[1], (120, 10))
+
+    def test_click_by_picture(self):
+        see = lambda img, q: '```json\n{"x": 10, "y": 20, "label": "gear"}```'
+        self.assertEqual(self._click("gear icon", [], vision=see)[1], (120, 90))
+        buy = lambda img, q: '{"x": 10, "y": 20, "label": "Buy now"}'
+        self.assertIsNone(self._click("big yellow thing", [], vision=buy)[1])
+        self.assertTrue(fast.failed(self._click("gear", [], vision=lambda i, q: '{"x": null}')[0]))
 
     def test_typing_into_a_terminal_asks(self):
         self.assertTrue(self._keys("notepad", ("type_text", {"text": "hello"}))[1])
@@ -151,7 +197,7 @@ class Launch(unittest.TestCase):
         focused = []
         names = {1: "firefox", 2: "notepad", 3: "chrome"}
         w = tools.winutil
-        with mock.patch.object(w, "process", names.get), \
+        with mock.patch.object(w, "process", names.get), mock.patch.object(w, "title", str), \
                 mock.patch.object(w, "focus", lambda h: focused.append(h) or True):
             with mock.patch.object(w, "windows", lambda: [1, 3]), mock.patch.object(w, "foreground", lambda: 1):
                 tools._launched(process)
@@ -183,6 +229,13 @@ class Commands(unittest.TestCase):
             "volume 20 badha do": ("set_volume", {"change": 20}),
             "volume kam karo": ("set_volume", {"change": -10}),
             "गाना रोको": ("media_control", {"action": "play_pause"}),
+            "Settings button dabao": ("click", {"target": "settings"}),
+            "Nova, Sign in par click karo": ("click", {"target": "sign in"}),
+            "click on New chat": ("click", {"target": "new chat"}),
+            "ctrl+t dabao": ("press_keys", {"keys": "ctrl+t"}),
+            "enter dabao": ("press_keys", {"keys": "enter"}),
+            "neeche scroll karo": ("scroll", {"direction": "down"}),
+            "नीचे स्क्रॉल करो": ("scroll", {"direction": "down"}),
             "chrome mein incognito kholo": ("open_url", {"url": "", "browser": "chrome", "private": True}),
         }.items():
             self.assertEqual(fast.instant(text, CFG), want, text)
@@ -306,6 +359,39 @@ class Turns(unittest.TestCase):
         shown = [e["type"] for e in self.events if e["type"] in ("stream", "chat")]
         # request, live text, final text - live text after the final one would show it twice
         self.assertEqual((shown[0], shown[-1], shown.count("chat")), ("chat", "chat", 2))
+
+    def _ask_and_say(self, *said):
+        got = []
+        with mock.patch.object(self.main.winutil, "show_own"):
+            t = threading.Thread(target=lambda: got.append(self.a.confirm("CLICK", "Send")))
+            t.start()
+            for _ in range(40):
+                q = [e for e in self.events if e["type"] == "confirm"]
+                if q and self.a._confirms:
+                    break
+                time.sleep(.05)
+            code = self.a._confirms[q[-1]["id"]][2]
+            for s in said:
+                self.a._on_heard(s.replace("#", code).replace("@", code[0] + " " + code[1]), False)
+            t.join(1)
+            pending = t.is_alive()
+            self.a.stop()
+            t.join(2)
+        return pending, got[0], code
+
+    def test_click_that_finds_nothing_goes_to_the_ai(self):
+        turn = self.main.Turn()
+        with mock.patch.object(tools, "execute", lambda n, a: "Target not found: nothing"):
+            self.assertIsNone(self.a._instant(turn, "gear dabao"))
+        self.assertEqual(turn.tools, [])
+
+    def test_yes_needs_the_number(self):
+        self.assertEqual(self._ask_and_say("haan #")[:2], (False, True))
+        self.assertEqual(self._ask_and_say("@")[:2], (False, True))
+        self.assertEqual(self._ask_and_say("haan karo", "authorize", "yes 7")[:2], (True, False))
+        self.assertEqual(self._ask_and_say("नहीं #")[:2], (False, False))
+        spoken = " ".join(e["text"] for e in self.events if e["type"] in ("speak", "stream"))
+        self.assertNotRegex(spoken, r"\d")
 
     def test_open_mic_needs_the_name(self):
         with mock.patch.object(self.a, "submit") as submit:

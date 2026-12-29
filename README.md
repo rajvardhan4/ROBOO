@@ -47,11 +47,11 @@ and "speak replies".
 - Settings → **Always listening** keeps the mic open; it then acts only when a sentence starts with its
   name ("Nova, chrome kholo")
 
-## Skills (23)
+## Skills (27)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
-screen (vision), list/read/write/open files, send WhatsApp, reminders, and long-term memory.
+screen (vision), **click anything on screen, scroll, switch windows**, list/read/write/open files, send WhatsApp, reminders, and long-term memory.
 
 ## Speed
 
@@ -72,6 +72,9 @@ A web page or file can contain text meant to trick an AI, so ROBOO does not rely
 - A red **AUTHORIZE** dialog appears before anything that could run a program, send, delete, close,
   overwrite or shut down. That includes Enter and other risky keys, typing into a terminal, the Run box
   or File Explorer, and opening anything that is not an ordinary document.
+- You can answer the dialog by voice: say the number it shows, or "nahi". The number is new each time and
+  is never spoken or given to the AI.
+- Clicks on things like Send, Buy, Delete, Install or Allow ask first. Password boxes are never filled in.
 - ROBOO never builds shell commands from the AI's text, and opens only normal web links.
 - Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
 - The API key is encrypted for your Windows account.
@@ -83,7 +86,7 @@ This makes tricks much harder, not impossible: read the dialog before you press 
 | What | Goes to |
 |---|---|
 | Your voice while the mic is listening (always, with *Always listening* on) | Google speech recognition |
-| Your messages, tool results, files and screenshots you ask about | the AI provider you chose |
+| Your messages, tool results, files, and names or pictures of what is on screen when you ask it to click | the AI provider you chose |
 | The text of spoken replies | Microsoft (edge-tts voices) |
 | Searches, city names | DuckDuckGo, YouTube, wttr.in |
 
@@ -94,10 +97,11 @@ The chat, memory and reminders are plain files in `data/`. **RESET** deletes the
 ```
 main.py              pywebview window + JS bridge (Api) + Assistant (turn loop)
 core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessions + tool loop
-core/tools.py        the 23 skills, each a function + JSON schema
+core/tools.py        the 27 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
+core/screen.py       finds buttons and links by name (Windows UI Automation)
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
 core/winutil.py      windows, focus, folders;  core/reminders.py, core/history.py
 tests/               python -m unittest discover tests

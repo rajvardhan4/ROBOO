@@ -16,6 +16,9 @@ if IS_WIN:
     _u.GetWindow.restype = _u.GetTopWindow.restype = wintypes.HWND
     _u.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
     _u.GetTopWindow.argtypes = [wintypes.HWND]
+    _u.WindowFromPoint.argtypes, _u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    _u.GetAncestor.argtypes, _u.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+    _u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     for _f in (_u.IsWindowVisible, _u.IsIconic, _u.SetForegroundWindow, _u.BringWindowToTop,
                _u.GetWindowTextLengthW):
         _f.argtypes = [wintypes.HWND]
@@ -54,7 +57,7 @@ def is_ours(hwnd) -> bool:
 
 def windows() -> list:
     """Other programs' visible windows, front to back."""
-    return [h for h in _windows() if not is_ours(h) and title(h) != "Program Manager"
+    return [h for h in _windows() if not is_ours(h) and title(h) not in ("Program Manager", "Task Switching")
             and process(h) not in ("textinputhost", "")]
 
 
@@ -96,14 +99,37 @@ def focus(hwnd) -> bool:
         me = ctypes.windll.kernel32.GetCurrentThreadId()
         other = _u.GetWindowThreadProcessId(foreground(), None) if foreground() else 0
         joined = other and other != me and _u.AttachThreadInput(me, other, True)
-        _u.keybd_event(0x12, 0, 0, 0)        # a tap of ALT lifts Windows' foreground lock
-        _u.keybd_event(0x12, 0, 2, 0)
+        # Windows only lets the program with the latest input come forward. 0xE8 is a key
+        # nobody uses (ALT, the usual trick, opens menus that swallow the next click).
+        _u.keybd_event(0xE8, 0, 0, 0)
+        _u.keybd_event(0xE8, 0, 2, 0)
         _u.BringWindowToTop(hwnd)
         _u.SetForegroundWindow(hwnd)
         if joined:
             _u.AttachThreadInput(me, other, False)
         time.sleep(0.15)
     return foreground() == hwnd
+
+
+def show(hwnd, how: int) -> None:
+    _u.ShowWindow(hwnd, how)
+
+
+def box(hwnd) -> tuple[int, int, int, int]:
+    r = wintypes.RECT()
+    _u.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def is_at(hwnd, x: int, y: int) -> bool:
+    """Would a click at x, y land in this window (or a menu or dialog of its program)?
+    A window that was just brought forward gets a moment to really be there."""
+    for _ in range(20):
+        h = _u.WindowFromPoint(wintypes.POINT(x, y))
+        if h and (_u.GetAncestor(h, 2) == hwnd or _pid(h) == _pid(hwnd)):
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def show_own() -> None:
@@ -116,7 +142,7 @@ class own_hidden:
 
     def __enter__(self):
         self.h = own_window() if IS_WIN else None
-        if self.h and not _u.IsIconic(self.h):
+        if self.h and is_ours(foreground()):
             _u.ShowWindow(self.h, 6)
             time.sleep(0.5)
         else:
@@ -125,6 +151,15 @@ class own_hidden:
     def __exit__(self, *_):
         if self.h:
             _u.ShowWindow(self.h, 9)
+
+
+def default_browser() -> str:
+    """Process name of the program that opens web links ("" when unknown)."""
+    if not IS_WIN:
+        return ""
+    buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+    ctypes.windll.shlwapi.AssocQueryStringW(0, 2, "https", "open", buf, ctypes.byref(size))  # 2 = EXECUTABLE
+    return Path(buf.value).stem.lower()
 
 
 # ── folders ──────────────────────────────────────────────────────────────────

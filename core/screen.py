@@ -1,0 +1,87 @@
+"""See and press what is on screen, through Windows UI Automation: every app reports
+its buttons, links and boxes by name and place. That takes a fraction of a second
+and no picture has to go to the AI. Pictures are only the fallback (tools.click)."""
+from __future__ import annotations
+
+import difflib
+import re
+from dataclasses import dataclass
+
+# UI Automation control types worth pressing, with the word the AI sees.
+ROLES = {50000: "button", 50002: "checkbox", 50003: "dropdown", 50004: "text box", 50005: "link",
+         50007: "item", 50011: "menu item", 50013: "option", 50019: "tab", 50024: "tree item",
+         50031: "button"}
+_NAME, _TYPE, _RECT, _PASSWORD = 30005, 30003, 30001, 30019
+
+
+@dataclass
+class Item:
+    name: str
+    role: str
+    box: tuple[int, int, int, int]              # left, top, right, bottom
+
+    @property
+    def middle(self) -> tuple[int, int]:
+        return (self.box[0] + self.box[2]) // 2, (self.box[1] + self.box[3]) // 2
+
+
+def _uia():
+    import comtypes
+    import comtypes.client
+    comtypes.CoInitialize()                      # tools run on short-lived threads
+    mod = comtypes.client.GetModule("UIAutomationCore.dll")
+    return mod, comtypes.client.CreateObject(mod.CUIAutomation, interface=mod.IUIAutomation)
+
+
+def items(hwnd) -> list[Item]:
+    """Everything named and visible that can be pressed in this window."""
+    mod, ui = _uia()
+    kind = None
+    for t in ROLES:
+        c = ui.CreatePropertyCondition(_TYPE, t)
+        kind = c if kind is None else ui.CreateOrCondition(kind, c)
+    visible = ui.CreatePropertyCondition(30022, False)          # IsOffscreen
+    req = ui.CreateCacheRequest()
+    for p in (_NAME, _TYPE, _RECT):
+        req.AddProperty(p)
+    found = ui.ElementFromHandle(hwnd).FindAllBuildCache(
+        mod.TreeScope_Descendants, ui.CreateAndCondition(kind, visible), req)
+    out, seen = [], set()
+    for i in range(min(found.Length, 1500)):
+        e = found.GetElement(i)
+        r, name = e.CachedBoundingRectangle, re.sub(r"\s+", " ", e.CachedName or "").strip()
+        it = Item(name[:120], ROLES[e.CachedControlType], (r.left, r.top, r.right, r.bottom))
+        if name and r.right - r.left > 3 and r.bottom - r.top > 3 and (it.name, it.box) not in seen:
+            seen.add((it.name, it.box))
+            out.append(it)
+    return out
+
+
+def focused() -> tuple[str, bool]:
+    """(name of the box the cursor is in, is it a password box)."""
+    try:
+        _, ui = _uia()
+        e = ui.GetFocusedElement()
+        return f"{e.CurrentName} {e.CurrentAutomationId}", bool(e.CurrentIsPassword)
+    except Exception:
+        return "", False
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^\w\s]", " ", s.lower()).strip()
+
+
+def find(wanted: str, among: list[Item], role: str = "") -> list[Item]:
+    """The items best matching what was asked for, best kind of match only."""
+    w = _norm(wanted)
+    pool = [i for i in among if not role or i.role == role] or among
+    if not w:
+        return []
+    for ok in (lambda n: n == w, lambda n: n.startswith(w + " "), lambda n: re.search(rf"\b{re.escape(w)}\b", n),
+               lambda n: all(p in n.split() for p in w.split())):
+        hits = [i for i in pool if ok(_norm(i.name))]
+        if hits:
+            return hits
+    close = [(difflib.SequenceMatcher(None, _norm(i.name), w).ratio(), n, i) for n, i in enumerate(pool)]
+    best = max(close, default=None, key=lambda c: c[0])
+    return [best[2]] if best and best[0] >= .78 else []

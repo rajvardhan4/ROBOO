@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import random
 import re
 import sys
 import threading
@@ -89,8 +90,16 @@ is new: "Ho gaya." for an action, the answer for a question, or what went wrong.
 - Typing tools wait by themselves until a freshly opened app is ready; do not call wait for that.
 - To write NEW text in Notepad, Word or any editor, first press_keys("ctrl+n") so a fresh \
 document opens - these apps reopen old files, and typing into one of those would change it.
-- To do something inside an app (new tab, save, search box), use press_keys with its shortcut \
+- You can work the whole screen, so the user need not touch the computer. To press anything visible, \
+call click with the text on it right away; it finds close matches by itself. Only when you cannot know \
+the text ("pehla video chalao") call screen_items first. "Is page par", "yeh", "wala button" mean what is \
+on screen now, so do not open or search anything new for them. To fill a \
+box: click it, then type_text. Use scroll to see more and window to switch apps. After a click that \
+opens something new, look with screen_items before the next click. Never fill in passwords or codes.
+- To do something inside an app (new tab, save), use press_keys with its shortcut \
 (new tab = ctrl+t, save = ctrl+s, find = ctrl+f, address bar = ctrl+l, close tab = ctrl+w).
+- Never ask "shall I?" yourself: call the tool. For anything risky ROBOO itself shows the user a \
+permission box before it happens.
 - If you cannot do something with your tools, say so plainly in one sentence - never pretend.
 - If a step fails, read the error, try one sensible alternative, then report honestly.
 - To search the web in a browser, open_url the results page (https://www.google.com/search?q=...); \
@@ -130,10 +139,9 @@ class Speech:
             self._say(self.buf[:m.end()])
             self.buf = self.buf[m.end():]
 
-    def _say(self, sentence: str) -> None:
-        if not self.shown.strip():
-            return                           # nothing written yet: no empty bubble
-        self.a.emit("stream", {"text": re.sub(r"\s*\n\s*", " ", self.shown).strip()})
+    def _say(self, sentence: str, ask: bool = False) -> None:
+        if self.shown.strip():                   # nothing written yet: no empty bubble
+            self.a.emit("stream", {"text": re.sub(r"\s*\n\s*", " ", self.shown).strip()})
         spoken = voice.clean_for_speech(sentence)
         if not self.on or not re.search(r"\w", spoken):
             return
@@ -143,7 +151,7 @@ class Speech:
         instant = self.a.cfg.get("mode") == "superfast" and not voice.HINDI.search(spoken)
 
         def job():
-            self.a.emit("speak", {"id": self.id, "seq": seq, "text": spoken, "voice": name,
+            self.a.emit("speak", {"id": self.id, "seq": seq, "text": spoken, "voice": name, "ask": ask,
                                   "audio": None if instant else voice.synthesize(spoken, name)})
         threading.Thread(target=job, daemon=True).start()
 
@@ -179,8 +187,9 @@ class Assistant:
         self._catalog: list[str] | None = None     # models this key can use
         self._turn: Turn | None = None
         self._warmed = 0.0
+        self._confirm_ear = False                  # the question has been spoken: listen
         self._jobs: queue.Queue = queue.Queue()
-        self._confirms: dict[str, tuple[threading.Event, list]] = {}
+        self._confirms: dict[str, tuple[threading.Event, list, str]] = {}
         self.busy = False
         tools.ctx.emit = self.emit
         tools.ctx.confirm = self.confirm
@@ -344,6 +353,9 @@ class Assistant:
             return None
         name, args = hit
         out = self._run_tool(turn, name, args)
+        if name == "click" and "not found" in out:
+            turn.tools = []                      # nothing happened: the AI can work out what is meant
+            return None
         return fast.quick_reply(self.cfg, name, args, out) or out
 
     def _local_command(self, turn: Turn, text: str) -> str | None:
@@ -390,20 +402,46 @@ class Assistant:
 
     # -- confirmation gate ---------------------------------------------------
     def confirm(self, title: str, detail: str) -> bool:
-        cid = uuid.uuid4().hex[:8]
+        """Ask the user. Yes = the button, or saying the number shown on screen. A new
+        random number each time, never spoken by ROBOO: so neither a video playing in
+        the room nor ROBOO's own voice can say yes, and the AI is not told it."""
+        cid, code = uuid.uuid4().hex[:8], str(random.randint(21, 99))
         ev, box = threading.Event(), [False]
-        self._confirms[cid] = (ev, box)
+        self._confirms[cid] = (ev, box, code)
         winutil.show_own()               # the question must not open behind another window
-        self.emit("confirm", {"id": cid, "title": title, "detail": detail})
-        ask = f"Permission chahiye: {title.lower()}."
+        self.emit("confirm", {"id": cid, "title": title, "detail": detail,
+                              "code": code if self.listener.ok else ""})
+        ask = f"{title.capitalize()} karun? Screen ka number bolo, ya nahi."
+        self._confirm_ear = not self.cfg.get("voice_enabled", True)
         if self.busy and self._turn and self._turn.speech:
-            self._turn.speech._say(ask)      # part of this reply, so the rest is still heard
+            self._turn.speech._say(ask, ask=True)      # part of this reply, so the rest is still heard
         else:
-            self.say_local(ask)
-        ev.wait(timeout=90)
+            speech = Speech(self)
+            speech._say(ask, ask=True)
+            speech.end()
+        end = time.time() + 60
+        while time.time() < end and not ev.wait(.3):
+            # The page says when the question has been spoken (or cannot be); then listen.
+            if self.listener.ok and (self._confirm_ear or time.time() > end - 48):
+                self.listener.paused = False
+                if not self.listener.armed and not self.listener.hearing:
+                    self.listener.arm()
+        self.listener.disarm()
         self._confirms.pop(cid, None)
         self.emit("confirm_close", {"id": cid})
+        self.state("PROCESSING" if self.busy else "IDLE")
         return box[0]
+
+    def _spoken_answer(self, text: str) -> None:
+        """While a question is open, speech only ever answers it."""
+        t = hindi.romanise(text).lower()
+        for cid, (_, _, code) in list(self._confirms.items()):
+            if re.search(r"\b(nahi|nahin|no|mat|cancel|deny|stop|ruko|reject)\b", t):
+                self.confirm_reply(cid, False)
+            elif code in re.findall(r"\d+", re.sub(r"(?<=\d)[\s-]+(?=\d)", "", t)):
+                self.confirm_reply(cid, True)
+            else:
+                self.emit("notice", {"title": "PERMISSION", "message": f"Suna: \"{text}\". Number bolo, ya 'nahi'."})
 
     def confirm_reply(self, cid: str, ok: bool) -> None:
         item = self._confirms.get(cid)
@@ -416,10 +454,12 @@ class Assistant:
         self.emit("mic", {"level": round(lv, 3)})
 
     def _on_mic_state(self, s: str) -> None:
-        if not self.busy:
+        if not self.busy or self._confirms:
             self.state(s)
 
     def _on_heard(self, text: str, pressed: bool) -> None:
+        if self._confirms:
+            return self._spoken_answer(text)
         if not pressed:
             # The mic was open on its own: only act when called by name, so the TV
             # or another person in the room cannot give orders.
@@ -675,6 +715,9 @@ class Api:
 
     def speech_done(self):
         self._assistant.speech_over()
+
+    def question_spoken(self):
+        self._assistant._confirm_ear = True
 
     def stop(self):
         self._assistant.stop()
