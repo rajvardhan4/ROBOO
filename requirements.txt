@@ -1,26 +1,29 @@
-# ROBOO - Python dependencies (Windows 10/11, Python 3.11+)
+# ROBOO - Python dependencies (Windows 10/11, Python 3.12+)
+# Exact versions, as tested: a new release of one of them cannot break ROBOO or
+# slip in unseen. To update, change a number, run the tests, then commit.
 
 # Window + holographic UI (Edge WebView2, ships with Windows 11)
-pywebview>=5
+pywebview==6.2.1
 
 # AI providers: Claude uses the official SDK; Gemini and every
 # OpenAI-compatible provider are called over plain HTTPS.
-anthropic>=1
-requests>=2.31
+anthropic==1.9.0
+requests==2.34.2
 
 # Voice
-sounddevice>=0.4
-numpy>=1.24
-SpeechRecognition>=3.10     # speech -> text (free Google recogniser, no key)
-edge-tts>=6.1               # text -> speech (Microsoft neural voices, no key)
+sounddevice==0.5.6
+numpy==2.5.1
+SpeechRecognition==3.17.0   # speech -> text (free Google recogniser, no key)
+edge-tts==7.4.3             # text -> speech (Microsoft neural voices, no key).
+                            # Update this one if the voice stops: old versions get refused
 
 # Skills
-psutil>=5.9
-pyautogui
-pyperclip
-ddgs                        # web search
-yt-dlp                      # find YouTube videos
-mss                         # screenshots
-pillow
-pycaw; sys_platform == "win32"
-comtypes; sys_platform == "win32"
+psutil==7.2.2
+PyAutoGUI==0.9.54
+pyperclip==1.11.0
+ddgs==9.16.0                # web search
+yt-dlp==2026.8.19           # find YouTube videos (update this one if YouTube breaks)
+mss==10.2.0                 # screenshots
+pillow==13.0.0
+pycaw==20251023; sys_platform == "win32"
+comtypes==1.4.16; sys_platform == "win32"

@@ -40,29 +40,67 @@ and "speak replies".
 ## Controls
 
 - **Ctrl+Space** or the mic button: talk (one sentence)
+- **Ctrl+Alt+Space** (or Ctrl+Alt+R when another program uses that): talk while any app is in front;
+  the bar at the bottom shows which one
 - **Enter**: send a typed command
-- **Esc**: stop it speaking
-- Settings → **Always listening** keeps the mic open between turns
+- **Esc** or the red **STOP** button: stop speaking, thinking or working
+- Settings → **Always listening** keeps the mic open; it then acts only when a sentence starts with its
+  name ("Nova, chrome kholo")
 
-## Skills (22)
+## Skills (23)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
 screen (vision), list/read/write/open files, send WhatsApp, reminders, and long-term memory.
 
-Anything irreversible (shutdown, restart, closing apps, overwriting files, sending a WhatsApp
-message) shows a red **AUTHORIZE** dialog. It only happens when **you** click it; the AI cannot
-approve its own action.
+## Speed
+
+ROBOO talks and works while the AI is still writing: each sentence is spoken, and each action started, the
+moment it arrives. Everyday commands ("chrome kholo", "volume 50") skip the AI entirely.
+
+| Mode | On Claude | Voice |
+|---|---|---|
+| SUPER FAST | newest Claude Haiku | the PC's own voice (instant) |
+| FAST / MEDIUM / LOW | the model you chose, thinking a little / more / most | Microsoft neural voice; the PC's own when that is slow |
+
+On Gemini, model `auto` lets the mode pick; any other model you choose is kept.
+
+## Safety
+
+A web page or file can contain text meant to trick an AI, so ROBOO does not rely on the AI's judgement:
+
+- A red **AUTHORIZE** dialog appears before anything that could run a program, send, delete, close,
+  overwrite or shut down. That includes Enter and other risky keys, typing into a terminal, the Run box
+  or File Explorer, and opening anything that is not an ordinary document.
+- ROBOO never builds shell commands from the AI's text, and opens only normal web links.
+- Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
+- The API key is encrypted for your Windows account.
+
+This makes tricks much harder, not impossible: read the dialog before you press AUTHORIZE.
+
+## Privacy: what leaves your PC
+
+| What | Goes to |
+|---|---|
+| Your voice while the mic is listening (always, with *Always listening* on) | Google speech recognition |
+| Your messages, tool results, files and screenshots you ask about | the AI provider you chose |
+| The text of spoken replies | Microsoft (edge-tts voices) |
+| Searches, city names | DuckDuckGo, YouTube, wttr.in |
+
+The chat, memory and reminders are plain files in `data/`. **RESET** deletes the chat.
 
 ## How it is built
 
 ```
 main.py              pywebview window + JS bridge (Api) + Assistant (turn loop)
 core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessions + tool loop
-core/tools.py        the 22 skills, each a function + JSON schema
+core/tools.py        the 23 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
 core/memory.py       long-term facts (data/memory.json)
-core/config.py       settings (config/settings.json)
+core/config.py       settings (config/settings.json); core/secret.py encrypts the key
+core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
+core/winutil.py      windows, focus, folders;  core/reminders.py, core/history.py
+tests/               python -m unittest discover tests
 web/index.html       HUD layout
 web/style.css        themes, chamfered holo panels, glow, motion
 web/hud.js           canvas renderers: reactor, particle sphere, globe, radar, gauges, waveform
@@ -75,4 +113,4 @@ when the AI calls a tool, Python runs it and sends back the result → the final
 the comms log and turned into an MP3 by edge-tts → the page plays it through Web Audio, and the
 analyser's frequency data drives the reactor, spectrum ring and waveform in real time.
 
-Your API key stays on your machine in `config/settings.json` (git-ignored).
+Settings are in `config/settings.json` (git-ignored; `%APPDATA%\ROBOO` for the .exe).

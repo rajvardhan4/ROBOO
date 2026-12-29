@@ -13,7 +13,7 @@ const MOCK = {
   async ui_ready() { return this.get_state(); },
   async get_state() {
     return { configured: !!this._cfg.nickname, config: { ...this._cfg, has_key: false },
-      presets: { anthropic: { label: "Anthropic Claude", base: "https://api.anthropic.com", model: "claude-opus-5-5" }, gemini: { label: "Google Gemini", base: "", model: "gemini-flash-latest" }, openai: { label: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" }, ollama: { label: "Ollama (local)", base: "http://localhost:11434/v1", model: "llama3.2" }, custom: { label: "Custom (OpenAI-compatible)", base: "", model: "" } },
+      presets: { anthropic: { label: "Anthropic Claude", base: "https://api.anthropic.com", model: "claude-opus-5-5" }, gemini: { label: "Google Gemini", base: "", model: "auto" }, openai: { label: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" }, ollama: { label: "Ollama (local)", base: "http://localhost:11434/v1", model: "llama3.2" }, custom: { label: "Custom (OpenAI-compatible)", base: "", model: "" } },
       voices: [["en-IN-PrabhatNeural", "Prabhat - English (India), male"]], languages: [["en-IN", "English (India)"]],
       memory: [{ fact: "Likes lofi music while coding", at: "2026-09-30" }], mic: { ok: true, device: "Mock mic" }, tools: [],
       modes: { low: "LOW", medium: "MEDIUM", fast: "FAST", superfast: "SUPER FAST" } };
@@ -32,7 +32,7 @@ const MOCK = {
     NX.on({ type: "chat", role: "assistant", text: "Mock mode: this is how replies appear, typed out live in the comms log." });
     NX.on({ type: "speak", audio: null, text: "Mock mode reply." });
   },
-  async mic_press() { return { ok: true, armed: true }; },
+  async mic_press() { return { ok: true, armed: true }; }, async stop() {},
   async speech_done() { NX.on({ type: "state", state: "IDLE" }); },
   async confirm_reply() {}, async clear_chat() {}, async delete_memory() { return []; }, async greet() {},
   async stats() {
@@ -52,14 +52,20 @@ const NX = {
       case "chat": this.addMsg(ev.role, ev.text, ev.source); break;
       case "task": this.task(ev); break;
       case "intel": this.intel(ev); break;
+      case "stream": this.streamMsg(ev.text); break;
       case "speak": this.speak(ev); break;
+      case "speak_end": this.speakEnd(ev); break;
+      case "speak_stop": if (this.utt?.id === ev.id) this.stopSpeech(); else this.kill(ev.id); break;
       case "mic": HUD.S.mic = ev.level; break;
       case "mic_status": this.micStatus(ev.ok, ev.device); break;
       case "confirm": this.showConfirm(ev); break;
       case "confirm_close": if (this.confirmId === ev.id) $("confirm").classList.remove("show"); break;
       case "reminder": this.toast("REMINDER", ev.message); break;
+      case "notice": this.toast(ev.title, ev.message); break;
+      case "hotkey_name": this.hotkey = ev.name; this.ticker(); $("micBtn").title = `Talk (Ctrl+Space here, ${ev.name} from any app)`; break;
+      case "hotkey": if (!document.querySelector(".overlay.show")) this.micPress(); break;
       case "memory": if (this.st) { this.st.memory = ev.facts; this.renderMemory(); } break;
-      case "mode": this.showMode(ev.mode); break;
+      case "mode": this.activeModel = null; this.showMode(ev.mode); break;
       case "model": this.activeModel = ev.model; this.showMode(ev.mode); break;
     }
   },
@@ -72,22 +78,33 @@ const NX = {
     const busy = ["THINKING", "PROCESSING", "RECOGNISING"].includes(s);
     $("micBtn").classList.toggle("live", s === "LISTENING");
     $("micBtn").classList.toggle("busy", busy);
+    $("stopBtn").classList.toggle("show", busy || s === "SPEAKING");
     $("micLabel").textContent = s === "LISTENING" ? "LISTENING... SPEAK NOW"
       : s === "RECOGNISING" ? "DECODING..." : busy ? "WORKING..."
       : s === "SPEAKING" ? "TAP TO INTERRUPT" : "TAP TO SPEAK";
   },
 
   // ── chat ────────────────────────────────────────────────────────
-  addMsg(role, text, source) {
+  // The reply grows in place while the AI is still writing it.
+  streamMsg(text) {
+    if (!this.live) this.live = this.addMsg("assistant", "", "", true, true);
+    this.live.textContent = text;
+    $("chat").scrollTop = $("chat").scrollHeight;
+  },
+
+  addMsg(role, text, source, old, now) {
+    if (role === "assistant" && this.live && !old) {   // the finished text of the live message
+      this.live.textContent = text; this.live = null; return;
+    }
     const chat = $("chat");
     const m = document.createElement("div");
     m.className = `msg ${role}`;
     const who = role === "user" ? (this.st?.config.user_name || "YOU") : (this.st?.config.nickname || "ROBOO");
-    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const time = old && !now ? "EARLIER" : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     m.innerHTML = `<div class="meta">${esc(who.toUpperCase())} // ${time}${source === "voice" ? " // VOICE" : ""}</div><div class="body"></div>`;
     chat.appendChild(m);
     const body = m.querySelector(".body");
-    if (role === "assistant") {
+    if (role === "assistant" && !old) {
       body.classList.add("typing");
       let i = 0;
       const step = () => {
@@ -99,6 +116,7 @@ const NX = {
     } else { body.textContent = text; }
     while (chat.children.length > 80) chat.firstChild.remove();
     chat.scrollTop = chat.scrollHeight;
+    return body;
   },
 
   task(ev) {
@@ -158,56 +176,84 @@ const NX = {
     tick();
   },
 
-  // A reply arrives as numbered sentence chunks (seq 0..total-1), synthesised in
-  // parallel and possibly out of order. Chunk 0 starts playing the moment it
-  // lands; the rest play back-to-back as they become available.
-  speak(ev) {
+  // A reply arrives sentence by sentence (seq 0, 1, ...) while it is still being
+  // written; "speak_end" then says how many there were. Chunks can come out of
+  // order. A chunk without audio is spoken by the PC's own voice, which is instant.
+  utterance(id, text) {
     this.ensureAudio();
     if (this.actx.state === "suspended") this.actx.resume();
-    const seq = ev.seq ?? 0, total = ev.total ?? 1, id = ev.id ?? Math.random().toString(36);
-    this.deadIds = this.deadIds || new Set();
-    if (this.deadIds.has(id)) return;                  // chunk of a reply that was cut off
-    if (!this.utt || this.utt.id !== id) {             // first chunk of a new reply (any seq)
+    if (this.dead(id)) return null;                    // a reply that was cut off
+    if (!this.utt || this.utt.id !== id) {
       this.stopSpeech();
-      this.utt = { id, total, parts: {}, next: 0, busy: false, done: false };
-      this.subtitle(ev.full || ev.text);
+      this.utt = { id, total: null, parts: {}, next: 0, busy: false, done: false };
     }
-    this.utt.parts[seq] = ev;
+    return this.utt;
+  },
+  dead(id) { return !!this.deadIds?.has(id); },
+  kill(id) { (this.deadIds = this.deadIds || new Set()).add(id); },
+
+  speak(ev) {
+    const u = this.utterance(ev.id ?? Math.random().toString(36)); if (!u) return;
+    u.parts[ev.seq ?? 0] = ev;
+    if (ev.seq == null) u.total = 1;
     this.playNext();
+  },
+  speakEnd(ev) {
+    if (!ev.total) return;                             // nothing was spoken
+    if (this.dead(ev.id)) {                            // cut off earlier: still report the end
+      if (!this.utt || this.utt.done) this.api.speech_done();
+      return;
+    }
+    const u = this.utterance(ev.id); if (!u) return;
+    u.total = ev.total; this.playNext();
   },
 
   playNext() {
     const u = this.utt;
     if (!u || u.busy || u.done) return;
-    if (u.next >= u.total) {
+    if (u.total != null && u.next >= u.total) {
       u.done = true; this.playing = false; this.fakeSpeak = false;
-      this.api.speech_done(); setTimeout(() => { if (u.done) $("subtitle").textContent = ""; }, 600);
+      this.api.speech_done(); setTimeout(() => { if (u.done && this.utt === u) $("subtitle").textContent = ""; }, 600);
       return;
     }
     const part = u.parts[u.next];
-    if (!part) return;                       // not synthesised yet - wait for it
+    if (!part) { this.playing = false; this.fakeSpeak = false; return; }   // still being written
     u.busy = true;
-    const after = () => { if (this.utt !== u) return; u.busy = false; u.next++; this.playNext(); };
+    this.subtitle(part.text);
+    const after = () => { if (this.utt !== u || u.done) return; u.busy = false; u.next++; this.playNext(); };
     if (part.audio) {
       const a = new Audio("data:audio/mpeg;base64," + part.audio);
       this.audio = a;
       try { this.actx.createMediaElementSource(a).connect(this.analyser); } catch (e) { /* plays without viz */ }
       a.onended = after; a.onerror = after;
-      this.playing = true; this.setState("SPEAKING");
-      a.play().catch(() => { this.playing = false; this.browserSpeak(part.text, after); });
-    } else { this.browserSpeak(part.text, after); }
+      this.playing = true; this.fakeSpeak = false; this.setState("SPEAKING");
+      a.play().catch(() => { this.playing = false; this.browserSpeak(part, after); });
+    } else { this.browserSpeak(part, after); }
   },
 
-  browserSpeak(text, done) {
-    if (!("speechSynthesis" in window) || !text) return done();
-    const u = new SpeechSynthesisUtterance(text);
-    u.onend = done; u.onerror = done;
-    this.fakeSpeak = true; this.setState("SPEAKING");
+  // The PC's own voice of the chosen gender, Indian English first.
+  localVoice(female) {
+    const rank = (v) => (/(en-IN)/i.test(v.lang) ? 0 : 10)
+      + (/heera|zira|neerja|jenny|female/i.test(v.name) === female ? 0 : 5) + (v.localService ? 0 : 20);
+    return speechSynthesis.getVoices().filter((v) => /^en/i.test(v.lang)).sort((a, b) => rank(a) - rank(b))[0];
+  },
+  browserSpeak(part, done) {
+    if (!("speechSynthesis" in window) || !part.text) return done();
+    const u = new SpeechSynthesisUtterance(part.text);
+    const v = this.localVoice(FEMALE.includes(part.voice));
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = 1.08;
+    let over = false;
+    const once = () => { if (!over) { over = true; clearTimeout(limit); done(); } };
+    const limit = setTimeout(once, 4000 + part.text.length * 120);   // onend is not guaranteed
+    u.onend = once; u.onerror = once;
+    this.playing = false; this.fakeSpeak = true; this.setState("SPEAKING");
+    this._u = u;                                       // keep it alive, or onend is lost
     speechSynthesis.speak(u);
   },
 
   stopSpeech() {
-    if (this.utt) { this.utt.done = true; (this.deadIds = this.deadIds || new Set()).add(this.utt.id); }
+    if (this.utt) { this.utt.done = true; this.kill(this.utt.id); }
     if (this.audio) { this.audio.onended = null; this.audio.onerror = null; this.audio.pause(); this.audio = null; }
     if ("speechSynthesis" in window) speechSynthesis.cancel();
     this.playing = false; this.fakeSpeak = false;
@@ -220,7 +266,7 @@ const NX = {
     this._subT = setInterval(() => {
       i++; el.textContent = words.slice(Math.max(0, i - 14), i).join(" ");
       if (i >= words.length) clearInterval(this._subT);
-    }, 260);
+    }, 200);
   },
 
   // ── voice in ────────────────────────────────────────────────────
@@ -239,18 +285,29 @@ const NX = {
   send() {
     const t = $("cmd").value.trim(); if (!t) return;
     this.ensureAudio();
+    if (HUD.S.state === "SPEAKING") this.api.speech_done();   // reopens the mic
     this.stopSpeech();
     $("cmd").value = "";
     this.api.send_text(t);
+  },
+
+  // Drop whatever is going on: speech, the AI's turn, queued requests.
+  stop() {
+    this.stopSpeech(); $("subtitle").textContent = "";
+    this.api.stop(); this.api.speech_done();
   },
 
   // ── confirm / memory / toasts ───────────────────────────────────
   showConfirm(ev) {
     this.confirmId = ev.id;
     $("cTitle").textContent = ev.title; $("cDetail").textContent = ev.detail;
+    document.activeElement?.blur();        // no stray key press may land on a button
     $("confirm").classList.add("show");
   },
-  answer(ok) { $("confirm").classList.remove("show"); this.api.confirm_reply(this.confirmId, ok); },
+  answer(ok) {
+    if (!$("confirm").classList.contains("show")) return;
+    $("confirm").classList.remove("show"); this.api.confirm_reply(this.confirmId, ok);
+  },
   openMemory() { this.renderMemory(); $("memory").classList.add("show"); },
   closeMemory() { $("memory").classList.remove("show"); },
   renderMemory() {
@@ -310,7 +367,7 @@ const NX = {
   ticker() {
     const c = this.st?.config || {};
     const items = [`${(c.nickname || "ROBOO").toUpperCase()} ONLINE`, `PROVIDER ${String(c.provider || "none").toUpperCase()}`, `MODEL ${c.model || "-"}`,
-      `VOICE ${c.voice || "-"}`, `SKILLS ${this.st?.tools?.length || 0}`, "CTRL+SPACE = TALK", "ENTER = EXECUTE", "ESC = STOP SPEAKING",
+      `VOICE ${c.voice || "-"}`, `SKILLS ${this.st?.tools?.length || 0}`, "CTRL+SPACE = TALK", ...(this.hotkey ? [`${this.hotkey.toUpperCase()} = TALK FROM ANY APP`] : []), "ESC = STOP",
       ...Array.from({ length: 4 }, () => "0x" + Math.floor(Math.random() * 0xffffff).toString(16).toUpperCase().padStart(6, "0"))];
     const s = items.join("   ◆   ") + "   ◆   ";
     $("ticker").textContent = s + s;
@@ -365,6 +422,7 @@ const NX = {
     const st = await this.api.ui_ready();
     this.applyState(st);
     this.fillSetup();
+    (st.chat || []).slice(-20).forEach((m) => this.addMsg(m.role, m.text, "", true));
     await bootDone;
     $("boot").classList.add("gone");
     $("app").classList.add("on");
@@ -380,12 +438,14 @@ const NX = {
     $("cmd").addEventListener("keydown", (e) => { if (e.key === "Enter") this.send(); });
     $("sendBtn").onclick = () => this.send();
     $("micBtn").onclick = () => this.micPress();
+    $("stopBtn").onclick = () => this.stop();
     $("reactor").onclick = () => this.micPress();   // the core itself is a talk button
     window.addEventListener("keydown", (e) => {
       if (e.ctrlKey && e.code === "Space") { e.preventDefault(); this.micPress(); }
       if (e.key === "Escape") {
         if ($("memory").classList.contains("show")) return this.closeMemory();
-        if (HUD.S.state === "SPEAKING") { this.stopSpeech(); this.api.speech_done(); $("subtitle").textContent = ""; }
+        if ($("confirm").classList.contains("show")) return this.answer(false);
+        if (["SPEAKING", "THINKING", "PROCESSING"].includes(HUD.S.state)) this.stop();
       }
     });
     // any first interaction unlocks audio
@@ -415,7 +475,7 @@ const NX = {
     $("fUser").value = c.user_name || "";
     $("fKey").value = ""; $("fKey").placeholder = c.has_key ? `Saved key ${c.key_hint} — leave blank to keep` : "Paste any AI API key - Claude, Gemini, OpenAI, Groq, OpenRouter...";
     $("fProvider").value = c.provider || "anthropic";
-    $("fModel").value = c.model || ""; $("fBase").value = c.base_url || "";
+    $("fModel").value = c.provider === "gemini" && c.model === "gemini-flash-latest" ? "auto" : c.model || ""; $("fBase").value = c.base_url || "";
     this.pickVoice(FEMALE.includes(c.voice) ? "en-IN-NeerjaNeural" : "en-IN-PrabhatNeural");
     $("fLang").value = c.language;
     $("fVoiceOn").checked = !!c.voice_enabled; $("fAuto").checked = !!c.auto_listen;
@@ -480,6 +540,7 @@ const NX = {
     btn.textContent = "SCAN";
     const msg = $("setupMsg");
     if (r.ok) {
+      if ($("fProvider").value === "gemini") r.models.unshift("auto");
       $("modelList").innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join("");
       msg.className = "setup-msg ok"; msg.textContent = `${r.models.length} models found — click the MODEL box to pick one.`;
     } else if (!quiet) { msg.className = "setup-msg"; msg.textContent = r.error; }

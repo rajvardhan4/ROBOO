@@ -4,7 +4,8 @@ Voice in and out, independent of which AI is answering.
 Listening: sounddevice mic stream -> energy-based voice activity detection ->
 Google's free speech recogniser (via SpeechRecognition). No key needed.
 Speaking:  Microsoft Edge neural voices via edge-tts -> MP3 bytes, which the
-UI plays through Web Audio so the HUD can react to the actual waveform.
+UI plays through Web Audio so the HUD can react to the actual waveform. When
+that service is slow or down, the page speaks with the PC's own voice instead.
 """
 from __future__ import annotations
 
@@ -61,8 +62,16 @@ def split_sentences(text: str, max_parts: int = 4) -> list[str]:
     return out
 
 
+HINDI = re.compile(r"[\u0900-\u097F]")
+_edge_retry_at = [0.0]
+
+
 def synthesize(text: str, voice: str) -> str | None:
-    """Return base64 MP3 of `text`, or None if the TTS service is unreachable."""
+    """Base64 MP3 of `text`, or None: then the page uses the PC's own voice. Windows
+    has no Hindi voice by default, so Hindi script is worth waiting longer for."""
+    hindi = bool(HINDI.search(text))
+    if time.time() < _edge_retry_at[0] and not hindi:
+        return None
     text = clean_for_speech(text)
     if not text:
         return None
@@ -82,19 +91,21 @@ def synthesize(text: str, voice: str) -> str | None:
                     out += chunk["data"]
             return bytes(out)
 
-        data = asyncio.run(_run())
+        data = asyncio.run(asyncio.wait_for(_run(), 8 if hindi else 1.8))
         return base64.b64encode(data).decode() if data else None
     except Exception as e:
-        print(f"[TTS] edge-tts failed: {e}")
+        print(f"[TTS] edge-tts failed: {type(e).__name__} {str(e)[:80]}")
+        _edge_retry_at[0] = time.time() + 120        # do not wait for it on every sentence
         return None
 
 
 class Listener:
     """Always-open mic that reports its level and hands over finished utterances."""
 
-    def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str], None],
-                 on_state: Callable[[str], None]):
+    def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str, bool], None],
+                 on_state: Callable[[str], None], on_error: Callable[[str], None]):
         self.on_level, self.on_text, self.on_state = on_level, on_text, on_state
+        self.on_error = on_error
         self.language = "en-IN"
         self.auto = False        # capture every utterance
         self.armed = False       # capture the next utterance only
@@ -189,25 +200,28 @@ class Listener:
 
             frames.append(raw)
             silence = silence + 1 if rms < max(floor * 1.8, 140) else 0
-            if silence >= 6 or len(frames) > 200:        # 0.6 s pause or 20 s max
+            if silence >= 5 or len(frames) > 200:        # 0.5 s pause or 20 s max
                 audio, speaking, frames, pre = b"".join(frames), False, [], []
                 if len(audio) > RATE * 2 * 0.4:
-                    if not self.auto:
-                        self.armed = False
-                    threading.Thread(target=self._recognise, args=(audio,), daemon=True).start()
+                    pressed, self.armed = self.armed, False
+                    threading.Thread(target=self._recognise, args=(audio, pressed),
+                                     daemon=True).start()
 
-    def _recognise(self, audio: bytes):
+    def _recognise(self, audio: bytes, pressed: bool):
+        """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""
         import speech_recognition as sr
         self.on_state("RECOGNISING")
         try:
-            text = sr.Recognizer().recognize_google(sr.AudioData(audio, RATE, 2),
-                                                    language=self.language)
+            rec = sr.Recognizer()
+            rec.operation_timeout = 12
+            text = rec.recognize_google(sr.AudioData(audio, RATE, 2), language=self.language)
         except sr.UnknownValueError:
             text = ""
         except Exception as e:
             print(f"[Voice] recognition failed: {e}")
+            self.on_error("Could not reach the speech service. Check the internet, or type instead.")
             text = ""
         if text.strip():
-            self.on_text(text.strip())
+            self.on_text(text.strip(), pressed)
         else:
             self.on_state("LISTENING" if self.auto else "IDLE")

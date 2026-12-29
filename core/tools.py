@@ -2,9 +2,12 @@
 The assistant's skills. Every tool is a plain function plus a JSON-schema
 description; the provider layer turns the schema into each API's format.
 
-Actions that cannot be undone (shutdown, restart, sending a message, closing an
-app, overwriting a file) go through ctx.confirm(), which shows a dialog in the
-HUD and waits for a button YOU press - the model cannot approve its own action.
+The model reads web pages, files and the screen, and any of those can contain
+text written to trick it. So nothing here trusts the model's judgement:
+- no tool builds a shell command line out of the model's text;
+- whatever could run a program, send something, close something or change an
+  existing file goes through ctx.confirm(), a dialog YOU must press;
+- ROBOO's own settings and common secret files cannot be read at all.
 """
 from __future__ import annotations
 
@@ -13,6 +16,8 @@ import io
 import json
 import os
 import platform
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -24,7 +29,7 @@ from typing import Callable
 import psutil
 import requests
 
-from core import memory
+from core import config, memory, reminders, winutil
 
 IS_WIN = platform.system() == "Windows"
 _NO_WIN = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WIN else {}
@@ -36,7 +41,7 @@ class ToolContext:
     emit: Callable[[str, dict], None] = staticmethod(lambda *_: None)
     confirm: Callable[[str, str], bool] = staticmethod(lambda *_: False)
     vision: Callable[[str, str], str] | None = None
-    speak: Callable[[str], None] = staticmethod(lambda *_: None)
+    private = False       # the AI has read a file or the screen in this conversation
 
 
 ctx = ToolContext()
@@ -66,7 +71,9 @@ def execute(name: str, args: dict) -> str:
         return f"Unknown tool: {name}"
     try:
         out = t["fn"](**args)
-        return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+        out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+        key = config.load()["api_key"]
+        return out.replace(key, "[hidden]") if len(key) > 8 else out
     except TypeError as e:
         return f"Bad arguments for {name}: {e}"
     except Exception as e:  # a failing tool is reported to the model, never fatal
@@ -86,19 +93,48 @@ def _key(k: str) -> None:
     pyautogui.press(k)
 
 
-# When an app or browser window was launched a moment ago, keystrokes sent right
-# away land in whatever had focus before it. Typing tools wait for it to settle.
-_last_launch = [0.0]
+# After a launch, typing tools must hit the new app and nothing else. Windows often
+# opens it behind the current window, so it is found and brought forward here.
+_launch: dict | None = None
 
 
-def _launched() -> None:
-    _last_launch[0] = time.time()
+def _launched(process: str = "") -> None:
+    """Call just before starting something. `process`: its process name, if known."""
+    global _launch
+    if IS_WIN:
+        _launch = {"at": time.time(), "front": winutil.foreground(),
+                   "before": set(winutil.windows()), "process": process.lower()}
 
 
-def _settle(after: float = 2.0) -> None:
-    left = after - (time.time() - _last_launch[0])
-    if left > 0:
-        time.sleep(left)
+def _settle(limit: float = 8.0) -> str | None:
+    """Wait for the launched app and focus it. Returns the problem, if any."""
+    global _launch
+    job, _launch = _launch, None
+    if not job or time.time() - job["at"] > 30:
+        return None                              # nothing was opened just now
+    end = max(job["at"] + limit, time.time() + 1)
+    while time.time() < end:
+        wins, front = winutil.windows(), winutil.foreground()
+        fresh = [h for h in wins if h not in job["before"]]
+        named = [h for h in wins if job["process"] and winutil.process(h).startswith(job["process"])]
+        hwnd = next(iter(fresh), None)
+        if not hwnd and time.time() - job["at"] > 1:
+            # It was already running: its old window, or the one that came forward.
+            hwnd = next(iter(named), None) or (
+                front if front in wins and front != job["front"] else None)
+        if hwnd and winutil.focus(hwnd):
+            time.sleep(0.3)                      # its text box needs a moment too
+            return None
+        time.sleep(0.05)
+    return "Could not find the window of the app that was just opened, so nothing was typed."
+
+
+def warm_up() -> None:
+    """Do the slow one-time work before the first request needs it."""
+    import pyautogui  # noqa: F401
+    pyautogui.PAUSE = 0.03
+    if IS_WIN:
+        _find_start_app("warm up")
 
 
 @tool("wait", "Pause for some seconds (max 10), e.g. to let a page or app finish loading.",
@@ -123,6 +159,7 @@ _APP_ALIASES = {
     "word": "winword", "excel": "excel", "powerpoint": "powerpnt",
     "store": "ms-windows-store:", "mail": "outlookmail:", "calendar": "outlookcal:",
 }
+_CONSOLES = {"cmd", "powershell", "wt"}
 _WEB_APPS = {
     "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com",
     "google": "https://www.google.com", "instagram": "https://www.instagram.com",
@@ -133,54 +170,108 @@ _WEB_APPS = {
 }
 
 
+def _exe(name: str) -> str | None:
+    """Full path of an installed program, from PATH or the registered App Paths."""
+    found = shutil.which(name)
+    if found or not IS_WIN:
+        return found
+    import winreg
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            sub = rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{name}.exe"
+            path = os.path.expandvars(winreg.QueryValue(hive, sub)).strip('"')
+            if os.path.isfile(path):
+                return path
+        except OSError:
+            pass
+    return None
+
+
+_start_apps: list[dict] = []
+
+
+def _find_start_app(name: str) -> dict | None:
+    """Best match among the apps in the Start menu."""
+    if not _start_apps:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+                            "ConvertTo-Json @(Get-StartApps | Select-Object Name,AppID)"],
+                           capture_output=True, timeout=20, **_NO_WIN)
+        _start_apps.extend(a for a in json.loads(r.stdout.decode("utf-8", "replace") or "[]")
+                           if "uninstall" not in a["Name"].lower())
+    low = [(a["Name"].lower(), a) for a in _start_apps]
+    for ok in (lambda n: n == name, lambda n: n.startswith(name),
+               lambda n: len(name) >= 3 and re.search(rf"\b{re.escape(name)}", n)):
+        hits = [a for n, a in low if ok(n)]
+        if hits:
+            return min(hits, key=lambda a: len(a["Name"]))
+    return None
+
+
 @tool("open_app", "Open an application or well-known website on the computer by name "
       "(e.g. chrome, notepad, vs code, spotify, whatsapp, settings, youtube, gmail).",
       {"name": _s("App or site name")}, ["name"])
 def open_app(name: str) -> str:
-    _launched()
     n = name.strip().lower()
     if any(w in n for w in ("incognito", "inprivate", "private window", "private mode")):
         b = next((k for k in _BROWSERS if k in n), "chrome")
         return open_url("", b, True)
+    _launched(_PROCESS.get(n) or (_APP_ALIASES.get(n) or "").rstrip(":"))
     if n in _WEB_APPS:
         webbrowser.open(_WEB_APPS[n])
         return f"Opened {name} in the browser."
-    target = _APP_ALIASES.get(n, n)
+    target = _APP_ALIASES.get(n)
     if not IS_WIN:
-        subprocess.Popen(["xdg-open" if platform.system() == "Linux" else "open", "-a", target])
+        subprocess.Popen(["xdg-open" if platform.system() == "Linux" else "open", "-a", target or n])
         return f"Opened {name}."
-    if target.endswith(":"):
-        os.startfile(target)
+    if target and target.endswith(":"):
+        try:
+            os.startfile(target)
+            return f"Opened {name}."
+        except OSError:
+            pass                                 # not installed under that link: look it up
+    elif target and _exe(target):
+        subprocess.Popen([_exe(target)], cwd=HOME, **({} if target in _CONSOLES else _NO_WIN))
         return f"Opened {name}."
-    r = subprocess.run(["cmd", "/c", "start", "", target], capture_output=True, **_NO_WIN)
-    if r.returncode == 0 and not r.stderr:
-        return f"Opened {name}."
-    # Fall back to the Start menu search, which finds anything installed.
-    import pyautogui
-    pyautogui.press("win")
-    time.sleep(0.6)
-    pyautogui.write(name, interval=0.03)
-    time.sleep(0.8)
-    pyautogui.press("enter")
-    return f"Searched the Start menu for {name} and opened the top result."
+    app = _find_start_app(n)
+    if not app:
+        return f"App not found: '{name}' is not installed on this computer."
+    subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app["AppID"]])
+    return f"Opened {app['Name']}."
+
+
+# What the process is called when it differs from the name people say.
+_PROCESS = {"calculator": "calculatorapp", "calc": "calculatorapp", "terminal": "windowsterminal",
+            "camera": "windowscamera", "settings": "systemsettings", "mail": "olk",
+            "calendar": "olk", "store": "winstore.app"}
+_SYSTEM = {"explorer", "csrss", "wininit", "winlogon", "services", "lsass", "svchost", "dwm",
+           "smss", "system", "registry", "fontdrvhost", "sihost", "conhost", "roboo"}
 
 
 @tool("close_app", "Close a running application by name (asks the user first).",
       {"name": _s("App/process name, e.g. chrome, notepad, spotify")}, ["name"])
 def close_app(name: str) -> str:
-    n = _APP_ALIASES.get(name.strip().lower(), name.strip().lower()).replace(".exe", "")
+    n = name.strip().lower().removesuffix(".exe")
+    n = _PROCESS.get(n) or _APP_ALIASES.get(n, n).rstrip(":").replace(" ", "")
+    if len(n) < 3:
+        return f"App not found: '{name}' is too short to be sure which app is meant."
+
+    def stem(p) -> str:
+        return (p.info.get("name") or "").lower().removesuffix(".exe").replace(" ", "")
+
     procs = [p for p in psutil.process_iter(["name"])
-             if n in (p.info.get("name") or "").lower()]
+             if stem(p).startswith(n) and stem(p) not in _SYSTEM and p.pid != os.getpid()]
     if not procs:
-        return f"No running process matches '{name}'."
+        return f"App not found: nothing called '{name}' is running."
     names = sorted({p.info["name"] for p in procs})
-    if not ctx.confirm("CLOSE APPLICATION", f"Close {', '.join(names)}? Unsaved work may be lost."):
+    if not ctx.confirm("CLOSE APPLICATION", f"Close {', '.join(names)}?"):
         return "The user declined; nothing was closed."
-    for p in procs:
-        try:
-            p.terminate()
-        except Exception:
-            pass
+    # Without /F this asks the app to close, so it can still offer to save work.
+    for exe in names:
+        subprocess.run(["taskkill", "/IM", exe], capture_output=True, **_NO_WIN)
+    _, alive = psutil.wait_procs(procs, timeout=4)
+    if any(winutil.has_window(p.pid) for p in alive):
+        return f"Could not close {', '.join(names)} yet: it is still open, probably asking to save."
     return f"Closed {', '.join(names)}."
 
 
@@ -198,23 +289,42 @@ _PRIVATE_FLAG = {"chrome": "--incognito", "msedge": "--inprivate",
                    "description": "Which browser (default = system default; chrome if private)"},
        "private": {"type": "boolean", "description": "Open in incognito / private mode"}})
 def open_url(url: str = "", browser: str = "default", private: bool = False) -> str:
-    _launched()
-    url = (url or "").strip()
-    if url and not url.startswith(("http://", "https://", "about:", "chrome:", "edge:")):
-        url = "https://" + url
+    url = _web_url(url)
+    # After reading a file or the screen, a long link could carry that text away.
+    if ctx.private and url and re.search(r"[?#]|/[^/]{40,}", url) and not ctx.confirm(
+            "OPEN LINK", f"{url}\n\nROBOO has read a file or your screen in this chat. "
+                         "Check that this link does not contain private text."):
+        return "The user declined; the link was not opened."
     b = _BROWSERS.get((browser or "").strip().lower())
     if private and not b:
         b = "chrome"
+    _launched(b or "")
     if not b:
         webbrowser.open(url or "https://www.google.com")
         return f"Opened {url or 'the browser'}."
-    args = [b] + ([_PRIVATE_FLAG[b]] if private else []) + ([url] if url else [])
-    r = subprocess.run(["cmd", "/c", "start", ""] + args, capture_output=True, **_NO_WIN)
-    if r.returncode != 0 or r.stderr:
-        return f"Could not start {b}: {r.stderr.decode(errors='ignore')[:120]}"
-    mode = {"chrome": "incognito", "brave": "incognito", "msedge": "InPrivate",
-            "firefox": "private"}[b] + " " if private else ""
-    return f"Opened {'an' if mode[:1] in 'aeiouAEIOU' and mode else 'a'} {mode}{b} window" + (f" at {url}." if url else ".")
+    exe = _exe(b)
+    if not exe:
+        return f"Browser not found: {b} is not installed."
+    # Started directly, never through cmd.exe: there an "&" in a link starts a
+    # second command.
+    subprocess.Popen([exe] + ([_PRIVATE_FLAG[b]] if private else []) + ([url] if url else []))
+    kind = {"msedge": "InPrivate", "firefox": "private"}.get(b, "incognito") if private else "new"
+    return f"Opened {b} ({kind} window)" + (f" at {url}." if url else ".")
+
+
+def _web_url(url: str) -> str:
+    """A normal web address, or ValueError. Blocks file:, javascript: and the like."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    if re.fullmatch(r"(chrome|edge)://(history|downloads|settings|bookmarks|extensions)/?", url):
+        return url
+    if "://" not in url and not re.match(r"[a-z][a-z0-9+.-]*:(?!\d)", url, re.I):
+        url = "https://" + url
+    p = urllib.parse.urlsplit(url)
+    if p.scheme.lower() not in ("http", "https") or not p.hostname or re.search(r"[\s\x00-\x1f\"<>]", url):
+        raise ValueError("only normal http/https web links can be opened")
+    return url
 
 
 @tool("web_search", "Search the internet for current information, news, facts or prices. "
@@ -300,17 +410,22 @@ def _endpoint():
     return cast(iface, POINTER(IAudioEndpointVolume))
 
 
-@tool("set_volume", "Set the system volume, or mute/unmute.",
-      {"level": _n("Volume 0-100 (omit when muting)"),
+@tool("set_volume", "Set the system volume, change it by some amount, or mute/unmute.",
+      {"level": _n("Exact volume 0-100"),
+       "change": _n("Relative change instead of level: 10 = louder by 10, -10 = quieter"),
        "mute": {"type": "boolean", "description": "true to mute, false to unmute"}})
-def set_volume(level: float | None = None, mute: bool | None = None) -> str:
+def set_volume(level: float | None = None, mute: bool | None = None,
+               change: float | None = None) -> str:
     try:
         ep = _endpoint()
+        if change is not None:
+            level = round(ep.GetMasterVolumeLevelScalar() * 100) + float(change)
         if mute is not None:
             ep.SetMute(1 if mute else 0, None)
             return "Muted." if mute else "Unmuted."
         if level is not None:
-            ep.SetMasterVolumeLevelScalar(max(0.0, min(100.0, float(level))) / 100.0, None)
+            level = max(0.0, min(100.0, float(level)))
+            ep.SetMasterVolumeLevelScalar(level / 100.0, None)
             return f"Volume set to {int(level)}%."
         return f"Volume is {round(ep.GetMasterVolumeLevelScalar() * 100)}%."
     except Exception:
@@ -318,6 +433,9 @@ def set_volume(level: float | None = None, mute: bool | None = None) -> str:
         if mute is not None:
             pyautogui.press("volumemute")
             return "Toggled mute."
+        if change is not None:
+            pyautogui.press("volumeup" if change > 0 else "volumedown", presses=int(abs(change) / 2))
+            return "Volume changed."
         if level is not None:
             pyautogui.press("volumedown", presses=50)
             pyautogui.press("volumeup", presses=int(float(level) / 2))
@@ -338,9 +456,11 @@ def media_control(action: str) -> str:
       {"level": _n("Brightness 0-100")}, ["level"])
 def set_brightness(level: float) -> str:
     lv = int(max(0, min(100, level)))
-    subprocess.run(["powershell", "-NoProfile", "-Command",
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop';"
                     f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods)"
                     f".WmiSetBrightness(1,{lv})"], capture_output=True, **_NO_WIN)
+    if r.returncode != 0:
+        return "Could not change the brightness: this screen does not support it."
     return f"Brightness set to {lv}%."
 
 
@@ -362,31 +482,80 @@ def power(action: str) -> str:
 
 # ── keyboard, screen ──────────────────────────────────────────────────────────
 
-@tool("type_text", "Type text into whatever window currently has focus.",
-      {"text": _s("Text to type")}, ["text"])
-def type_text(text: str) -> str:
+# Typing here can run commands or programs, so it always asks first.
+_COMMAND_APPS = {"cmd", "powershell", "pwsh", "powershell_ise", "windowsterminal", "conhost",
+                 "openconsole", "wsl", "ubuntu", "bash", "mintty", "python", "code", "cursor",
+                 "devenv", "regedit", "mmc", "taskmgr", "explorer", "searchhost", "searchapp",
+                 "startmenuexperiencehost", "shellexperiencehost", ""}
+# Harmless on their own. Everything else (enter, delete, alt+f4, win+r, ...) asks.
+_SAFE_KEYS = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end", "esc", "escape",
+              "tab", "backspace", "f5", "f11", "ctrl+n", "ctrl+t", "ctrl+w", "ctrl+f", "ctrl+l",
+              "ctrl+c", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+s", "ctrl+p", "ctrl+r", "ctrl+tab",
+              "ctrl+shift+t", "ctrl+shift+tab", "ctrl+home", "ctrl+end", "ctrl++", "ctrl+-",
+              "ctrl+0", "win+d", "alt+left", "alt+right", "printscreen"}
+
+
+def _aim(action: str, detail: str, needs_ok: bool) -> str | None:
+    """Put the user's window (not ROBOO) in front, asking first when needed.
+    Returns the reason when the keys must not be sent."""
+    problem = _settle()
+    if problem:
+        return problem
+    if not IS_WIN:
+        return None if ctx.confirm(action, detail) else "The user declined; nothing was typed."
+    hwnd = winutil.target()
+    if not hwnd:
+        return "Could not type: no window is open to type into."
+    title = winutil.title(hwnd)
+    if (needs_ok or winutil.process(hwnd) in _COMMAND_APPS) and not ctx.confirm(
+            action, f"{detail}\n\nWindow: {title or 'unknown'}"):
+        return "The user declined; nothing was typed."
+    if not winutil.focus(hwnd):
+        return f"Could not bring '{title}' to the front, so nothing was typed."
+    return None
+
+
+def _paste(text: str) -> None:
     import pyautogui
     import pyperclip
-    _settle()
+    before = pyperclip.paste()
     pyperclip.copy(text)                      # clipboard paste handles every language
     pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.25)                          # the app reads the clipboard a little later
+    pyperclip.copy(before)
+
+
+@tool("type_text", "Type text into the window the user is working in.",
+      {"text": _s("Text to type")}, ["text"])
+def type_text(text: str) -> str:
+    problem = _aim("TYPE TEXT", text, False)
+    if problem:
+        return problem
+    _paste(text)
     return "Typed."
 
 
-@tool("press_keys", "Press a key or shortcut, e.g. 'enter', 'ctrl+c', 'alt+tab', 'win+d'.",
+@tool("press_keys", "Press a key or shortcut, e.g. 'enter', 'ctrl+c', 'alt+tab', 'win+d'. "
+      "Keys that can run, send, delete or close something ask the user first.",
       {"keys": _s("Key or combination joined with +")}, ["keys"])
 def press_keys(keys: str) -> str:
     import pyautogui
-    _settle()
-    parts = [k.strip().lower() for k in keys.split("+") if k.strip()]
-    pyautogui.hotkey(*parts) if len(parts) > 1 else pyautogui.press(parts[0])
+    parts = [k.strip().lower() for k in keys.replace("++", "+plus").split("+") if k.strip()]
+    parts = ["+" if k == "plus" else k for k in parts]
+    bad = [k for k in parts if k not in pyautogui.KEYBOARD_KEYS]
+    if bad or not parts:
+        return f"Bad arguments for press_keys: unknown key {bad}"
+    problem = _aim("PRESS KEYS", " + ".join(parts), "+".join(parts) not in _SAFE_KEYS)
+    if problem:
+        return problem
+    pyautogui.hotkey(*parts)
     return f"Pressed {keys}."
 
 
 def _screenshot_b64(max_w: int = 1400) -> str:
     import mss
     from PIL import Image
-    with mss.mss() as sct:
+    with winutil.own_hidden(), mss.MSS() as sct:      # ROBOO itself covers the screen
         shot = sct.grab(sct.monitors[1])
         img = Image.frombytes("RGB", shot.size, shot.rgb)
     if img.width > max_w:
@@ -402,25 +571,49 @@ def look_at_screen(question: str) -> str:
     if not ctx.vision:
         return "Vision is not available."
     img = _screenshot_b64()
+    ctx.private = True
     ctx.emit("intel", {"kind": "image", "title": "SCREEN CAPTURE", "b64": img})
     return ctx.vision(img, question)
 
 
 # ── files ─────────────────────────────────────────────────────────────────────
 
+_FOLDERS = ("desktop", "documents", "downloads", "pictures", "music", "videos")
+
+
 def _path(p: str) -> Path:
     p = os.path.expandvars(os.path.expanduser(p.strip().strip('"')))
-    for name in ("desktop", "documents", "downloads", "pictures", "music", "videos"):
-        if p.lower() == name or p.lower().startswith(name + "/") or p.lower().startswith(name + "\\"):
-            p = str(HOME / name.capitalize()) + p[len(name):]
+    # Network paths would send the Windows login to that server; "a.txt:b" is a hidden stream.
+    if re.match(r"[\\\\/]{2}", p) or ":" in os.path.splitdrive(p)[1]:
+        raise ValueError("network paths and ':' in file names are not allowed")
+    head, _, rest = p.replace("\\", "/").partition("/")
+    if head.lower() in _FOLDERS:
+        return (winutil.user_folder(head.lower()) / rest).resolve()
     path = Path(p)
-    return path if path.is_absolute() else HOME / path
+    return (path if path.is_absolute() else HOME / path).resolve()
+
+
+def _in_user_folders(f: Path) -> bool:
+    return any(f.is_relative_to(winutil.user_folder(n).resolve()) for n in _FOLDERS)
+
+
+_SECRET = re.compile(r"""(^|/)(\.env[^/]*|\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.docker|\.netrc|_netrc|
+    \.npmrc|\.pypirc|\.git-credentials|\.claude[^/]*|id_(rsa|dsa|ecdsa|ed25519)[^/]*|credentials[^/]*|
+    login\ data|cookies|[^/]*\.(pem|key|pfx|p12|ppk|kdbx))(/|$)""", re.I | re.X)
+
+
+def _guard(f: Path) -> None:
+    """Never touch ROBOO's own settings, or files that hold passwords and keys."""
+    own = (config.CONFIG_DIR, config.DATA_DIR)
+    if any(f.is_relative_to(d.resolve()) for d in own) or _SECRET.search(f.as_posix()):
+        raise ValueError("blocked - this place holds passwords or keys")
 
 
 @tool("list_files", "List files in a folder (desktop, downloads, documents or any path).",
       {"folder": _s("Folder path or name like 'downloads'")}, ["folder"])
 def list_files(folder: str) -> str:
     d = _path(folder)
+    _guard(d)
     if not d.is_dir():
         return f"Folder not found: {d}"
     items = sorted(d.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)[:60]
@@ -431,29 +624,50 @@ def list_files(folder: str) -> str:
       {"path": _s("File path")}, ["path"])
 def read_file(path: str) -> str:
     f = _path(path)
+    _guard(f)
     if not f.is_file():
         return f"File not found: {f}"
+    if not _in_user_folders(f) and not ctx.confirm("READ FILE", f"{f}\n\nIts text will be sent to the AI."):
+        return "The user declined; the file was not read."
+    ctx.private = True
     return f.read_text(encoding="utf-8", errors="replace")[:20000]
 
 
-@tool("write_file", "Create a text file (asks before overwriting an existing one).",
+@tool("write_file", "Create a text file. Asks before overwriting, and before creating anything "
+      "but a plain text file in the user's own folders.",
       {"path": _s("File path, e.g. desktop/notes.txt"), "content": _s("Text content")},
       ["path", "content"])
 def write_file(path: str, content: str) -> str:
     f = _path(path)
-    if f.exists() and not ctx.confirm("OVERWRITE FILE", f"{f} already exists. Replace it?"):
-        return "The user declined; file left unchanged."
+    _guard(f)
+    plain = _in_user_folders(f) and f.suffix.lower() in (".txt", ".md", ".csv")
+    if f.exists():
+        ok = ctx.confirm("OVERWRITE FILE", f"{f} already exists. Replace it?")
+    else:
+        ok = plain or ctx.confirm("CREATE FILE", f"{f}\n\n{content[:600]}")
+    if not ok:
+        return "The user declined; no file was written."
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8")
     return f"Saved {f}."
 
 
-@tool("open_path", "Open a file or folder with its default program.",
+_DOCUMENTS = {".txt", ".md", ".csv", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+              ".mp3", ".wav", ".mp4", ".mkv", ".mov", ".docx", ".xlsx", ".pptx"}
+
+
+@tool("open_path", "Open a file or folder with its default program. Asks first for anything "
+      "that is not an ordinary document, picture or media file.",
       {"path": _s("File or folder path")}, ["path"])
 def open_path(path: str) -> str:
     f = _path(path)
+    _guard(f)
     if not f.exists():
-        return f"Not found: {f}"
+        return f"File not found: {f}"
+    if not f.is_dir() and f.suffix.lower() not in _DOCUMENTS and not ctx.confirm(
+            "RUN FILE", f"{f}\n\nOpening this can run a program."):
+        return "The user declined; nothing was opened."
+    _launched()
     os.startfile(str(f)) if IS_WIN else subprocess.Popen(["xdg-open", str(f)])
     return f"Opened {f}."
 
@@ -468,22 +682,27 @@ def send_whatsapp(contact: str, message: str) -> str:
     if not ctx.confirm("SEND WHATSAPP", f"To: {contact}\n\n{message}"):
         return "The user declined; nothing was sent."
     import pyautogui
-    import pyperclip
     os.startfile("whatsapp:")
     time.sleep(3.0)
+
+    def in_front() -> bool:
+        return not IS_WIN or winutil.process(winutil.foreground()).startswith("whatsapp")
+
+    if not in_front():
+        return "WhatsApp did not come to the front - the message was not sent (failed)."
     pyautogui.hotkey("ctrl", "f")
     time.sleep(0.6)
-    pyperclip.copy(contact)
-    pyautogui.hotkey("ctrl", "v")
-    time.sleep(1.5)
+    _paste(contact)
+    time.sleep(1.2)
     pyautogui.press("down")
     pyautogui.press("enter")
     time.sleep(1.0)
-    pyperclip.copy(message)
-    pyautogui.hotkey("ctrl", "v")
-    time.sleep(0.3)
+    if not in_front():
+        return "WhatsApp lost focus - the message was not sent (failed)."
+    _paste(message)
     pyautogui.press("enter")
-    return f"Sent to {contact} (typed into WhatsApp Desktop - worth a glance to confirm)."
+    return (f"Typed the message into the first WhatsApp chat matching '{contact}'. ROBOO cannot see "
+            "whether it was delivered or that it was the right chat - tell the user to check.")
 
 
 # ── time, reminders, memory ───────────────────────────────────────────────────
@@ -492,12 +711,7 @@ def send_whatsapp(contact: str, message: str) -> str:
       {"minutes": _n("Minutes from now"), "message": _s("What to remind")},
       ["minutes", "message"])
 def set_reminder(minutes: float, message: str) -> str:
-    def fire():
-        ctx.emit("reminder", {"message": message})
-        ctx.speak(f"Reminder: {message}")
-    t = threading.Timer(max(0.05, float(minutes)) * 60, fire)
-    t.daemon = True
-    t.start()
+    reminders.add(float(minutes), message)
     ctx.emit("task", {"name": "reminder", "status": "scheduled",
                       "detail": f"{message} - in {minutes:g} min"})
     return f"Reminder set for {minutes:g} minutes from now."

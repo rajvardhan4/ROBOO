@@ -1,0 +1,374 @@
+"""python -m unittest discover tests      Nothing is really opened, typed or sent."""
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from core import config
+
+_tmp = tempfile.TemporaryDirectory()
+ROOT = Path(_tmp.name).resolve()
+config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
+config.DATA_DIR = ROOT / "data"
+
+from core import fast, hindi, history, providers, reminders, tools, winutil  # noqa: E402
+
+CFG = {"nickname": "Nova", "language": "hi-IN"}
+KEY = "sk-test-1234567890abcdef"
+
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        self.asked, self.answer = [], False
+        tools.ctx.confirm = lambda t, d: (self.asked.append(t), self.answer)[1]
+        tools.ctx.emit = lambda *_: None
+        tools.ctx.private = False
+        self.home = ROOT / "home"
+        self.home.mkdir(exist_ok=True)
+        for p in (mock.patch.object(tools.winutil, "user_folder", lambda n: self.home / n),
+                  mock.patch.object(tools.subprocess, "Popen"),
+                  mock.patch.object(tools.os, "startfile", create=True),
+                  mock.patch.object(tools.webbrowser, "open"),
+                  mock.patch.object(tools, "_settle", lambda *_: None),
+                  mock.patch.object(tools, "_launched", lambda *_: None)):
+            m = p.start()
+            self.addCleanup(p.stop)
+            if p.attribute in ("Popen", "startfile"):
+                setattr(self, p.attribute, m)
+
+    def test_link_with_ampersand_stays_one_argument(self):
+        url = "https://example.com/?a=1&calc"
+        with mock.patch.object(tools, "_exe", lambda n: "C:/b.exe"):
+            tools.execute("open_url", {"url": url, "browser": "chrome"})
+        self.assertEqual(self.Popen.call_args.args[0], ["C:/b.exe", url])
+
+    def test_only_web_links(self):
+        for bad in ("file:///C:/x", "javascript:alert(1)", "ms-settings:", "https://a.b/\ncalc",
+                    "chrome://quit", "https://"):
+            self.assertTrue(fast.failed(tools.execute("open_url", {"url": bad})), bad)
+        self.assertEqual(tools._web_url("localhost:3000/x"), "https://localhost:3000/x")
+
+    def test_unknown_app_starts_nothing(self):
+        with mock.patch.object(tools, "_find_start_app", lambda n: None):
+            for name in ("foo&calc", "C:/evil.exe", "nosuchapp"):
+                self.assertTrue(fast.failed(tools.execute("open_app", {"name": name})))
+        self.Popen.assert_not_called()
+
+    def test_secrets_cannot_be_read(self):
+        config.save({"api_key": KEY})
+        for p in (config.CONFIG_FILE, self.home / "documents/.env", self.home / "desktop/id_rsa",
+                  self.home / ".ssh/config", self.home / "downloads/server.pem"):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if not p.exists():
+                p.write_text("SECRET")
+            for tool in ("read_file", "open_path"):
+                self.assertIn("blocked", tools.execute(tool, {"path": str(p)}), p)
+
+    def test_key_is_hidden_from_tool_output(self):
+        config.save({"api_key": KEY})
+        f = self.home / "desktop/note.txt"
+        f.parent.mkdir(exist_ok=True)
+        f.write_text(f"key {KEY}")
+        self.assertEqual(tools.execute("read_file", {"path": "desktop/note.txt"}), "key [hidden]")
+
+    def test_network_paths_and_streams_refused(self):
+        for p in ("//host/share/a.txt", "\\\\host\\share", "desktop/a.exe:b.txt"):
+            self.assertIn("not allowed", tools.execute("read_file", {"path": p}))
+
+    def test_write_file_asks_unless_plain_text(self):
+        self.assertIn("Saved", tools.execute("write_file", {"path": "desktop/a.txt", "content": "x"}))
+        self.assertEqual(self.asked, [])
+        for p in ("desktop/a.txt", "desktop/run.bat", "desktop/../x.txt", str(ROOT / "y.txt")):
+            self.assertIn("declined", tools.execute("write_file", {"path": p, "content": "x"}), p)
+        self.assertEqual(self.asked, ["OVERWRITE FILE"] + ["CREATE FILE"] * 3)
+
+    def test_running_a_file_asks(self):
+        f = self.home / "downloads/setup.exe"
+        f.parent.mkdir(exist_ok=True)
+        f.write_text("x")
+        self.assertIn("declined", tools.execute("open_path", {"path": "downloads/setup.exe"}))
+        self.startfile.assert_not_called()
+
+    def _keys(self, app, call):
+        w = tools.winutil
+        with mock.patch.object(w, "target", lambda: 1), mock.patch.object(w, "title", lambda h: "T"), \
+                mock.patch.object(w, "process", lambda h: app), \
+                mock.patch.object(w, "focus", lambda h: True), \
+                mock.patch("pyautogui.hotkey") as hk, mock.patch.object(tools, "_paste") as paste:
+            out = tools.execute(*call)
+        return out, hk.called or paste.called
+
+    def test_risky_keys_ask(self):
+        for k in ("win+r", "enter", "alt+f4", "delete", "ctrl+enter", "win", "shift+delete"):
+            out, sent = self._keys("notepad", ("press_keys", {"keys": k}))
+            self.assertIn("declined", out, k)
+            self.assertFalse(sent, k)
+        self.asked.clear()
+        for k in ("ctrl+n", "ctrl+t", "down", "ctrl++"):
+            self.assertTrue(self._keys("notepad", ("press_keys", {"keys": k}))[1], k)
+        self.assertEqual(self.asked, [])
+
+    def test_never_types_when_the_opened_app_is_missing(self):
+        with mock.patch.object(tools, "_settle", lambda *_: "Could not find the window"):
+            out, sent = self._keys("firefox", ("type_text", {"text": "hello"}))
+        self.assertTrue(fast.failed(out))
+        self.assertFalse(sent)
+
+    def test_typing_into_a_terminal_asks(self):
+        self.assertTrue(self._keys("notepad", ("type_text", {"text": "hello"}))[1])
+        self.assertEqual(self.asked, [])
+        for app in ("windowsterminal", "powershell", "explorer", ""):
+            self.assertFalse(self._keys(app, ("type_text", {"text": "calc"}))[1], app)
+
+    def test_close_app(self):
+        procs = [mock.Mock(info={"name": n}, pid=i) for i, n in enumerate(
+            ["Spotify.exe", "WhatsApp.Root.exe", "WindowsTerminal.exe", "explorer.exe"], 9000)]
+        with mock.patch.object(tools.psutil, "process_iter", lambda *_: procs):
+            for name in ("spotify", "whatsapp", "terminal"):
+                self.assertIn("declined", tools.execute("close_app", {"name": name}), name)
+            for name in ("e", "", "explorer"):
+                self.assertIn("not found", tools.execute("close_app", {"name": name}), name)
+
+    def test_brightness_failure_is_reported(self):
+        with mock.patch.object(tools.subprocess, "run", return_value=mock.Mock(returncode=1)):
+            self.assertTrue(fast.failed(tools.execute("set_brightness", {"level": 50})))
+
+    def test_long_link_after_private_read_asks(self):
+        tools.ctx.private = True
+        self.assertIn("declined", tools.execute("open_url", {"url": "https://a.com/?d=mytext"}))
+        self.assertIn("Opened", tools.execute("open_url", {"url": "https://a.com"}))
+
+
+@unittest.skipUnless(os.name == "nt", "Windows only")
+class Launch(unittest.TestCase):
+    def _settle(self, wins_after, process="", front_after=1, limit=.4):
+        focused = []
+        names = {1: "firefox", 2: "notepad", 3: "chrome"}
+        w = tools.winutil
+        with mock.patch.object(w, "process", names.get), \
+                mock.patch.object(w, "focus", lambda h: focused.append(h) or True):
+            with mock.patch.object(w, "windows", lambda: [1, 3]), mock.patch.object(w, "foreground", lambda: 1):
+                tools._launched(process)
+            tools._launch["at"] -= 2
+            with mock.patch.object(w, "windows", lambda: wins_after), \
+                    mock.patch.object(w, "foreground", lambda: front_after):
+                return tools._settle(limit), focused
+
+    def test_new_window_behind_is_brought_forward(self):
+        self.assertEqual(self._settle([1, 3, 2]), (None, [2]))
+
+    def test_running_app_is_reused(self):
+        self.assertEqual(self._settle([1, 3], "chrome"), (None, [3]))
+
+    def test_no_window_means_no_typing(self):
+        problem, focused = self._settle([1, 3], "notepad")
+        self.assertTrue(fast.failed(problem))
+        self.assertEqual(focused, [])
+
+
+class Commands(unittest.TestCase):
+    def test_instant(self):
+        for text, want in {
+            "chrome kholo": ("open_app", {"name": "chrome"}),
+            "Nova, chrome kholo": ("open_app", {"name": "chrome"}),
+            "\u0915\u094d\u0930\u094b\u092e \u0916\u094b\u0932\u094b": ("open_app", {"name": "chrome"}),
+            "वॉल्यूम 50 करो": ("set_volume", {"level": 50}),
+            "volume ko 30 kar do": ("set_volume", {"level": 30}),
+            "volume 20 badha do": ("set_volume", {"change": 20}),
+            "volume kam karo": ("set_volume", {"change": -10}),
+            "गाना रोको": ("media_control", {"action": "play_pause"}),
+            "chrome mein incognito kholo": ("open_url", {"url": "", "browser": "chrome", "private": True}),
+        }.items():
+            self.assertEqual(fast.instant(text, CFG), want, text)
+
+    def test_not_commands(self):
+        for text in ("incognito kya hota hai", "incognito mat kholo", "क्रोम मत खोलो",
+                     "volume 50 se kam mat karna", "don't open chrome", "AC chalao",
+                     "desktop par report wali file kholo"):
+            self.assertIsNone(fast.instant(text, CFG), text)
+
+    def test_multi_step(self):
+        self.assertTrue(fast.single_step("chrome kholo"))
+        for text in ("notepad kholo aur hello likho", "नोटपैड खोलो और हेलो लिखो", "நோட்பேட் திற"):
+            self.assertFalse(fast.single_step(text), text)
+
+    def test_modes_and_stop(self):
+        self.assertEqual(fast.mode_command("सुपर फास्ट मोड"), "superfast")
+        self.assertTrue(fast.stop_command("Nova ruko", "Nova"))
+        self.assertFalse(fast.stop_command("chrome band karo"))
+
+    def test_wake_name(self):
+        self.assertEqual(hindi.strip_wake("hey Nova chrome kholo", "Nova"), "chrome kholo")
+        self.assertEqual(hindi.strip_wake("नोवा क्रोम खोलो", "Nova"), "क्रोम खोलो")
+        self.assertEqual(hindi.strip_wake("राज volume 50", "raj"), "volume 50")
+        self.assertEqual(hindi.strip_wake("Nova", "Nova"), "")
+        for t in ("chrome kholo", "aaj ka match kaun jeeta", "raja volume 50", "no way open it"):
+            self.assertIsNone(hindi.strip_wake(t, "raj"), t)
+            self.assertIsNone(hindi.strip_wake(t, "Nova"), t)
+
+
+class Storage(unittest.TestCase):
+    def test_key_round_trip_is_encrypted(self):
+        config.save({"api_key": KEY})
+        self.assertEqual(config.load()["api_key"], KEY)
+        if os.name == "nt":
+            self.assertNotIn(KEY, config.CONFIG_FILE.read_text())
+
+    def test_old_plain_key_is_upgraded(self):
+        config.write_json(config.CONFIG_FILE, {"api_key": KEY, "nickname": "N"})
+        self.assertEqual(config.load()["api_key"], KEY)
+        self.assertEqual(config.load()["nickname"], "N")
+        if os.name == "nt":
+            self.assertNotIn(KEY, config.CONFIG_FILE.read_text())
+
+    def test_reminders_survive_and_fire_once(self):
+        reminders.add(5, "pani")
+        self.assertEqual(reminders.take_due(), [])
+        self.assertEqual([r["message"] for r in reminders.take_due(time.time() + 400)], ["pani"])
+        self.assertEqual(reminders.take_due(time.time() + 400), [])
+
+    def test_chat_history(self):
+        history.clear()
+        history.add("hi", "hello")
+        self.assertIn("user: hi", history.as_prompt())
+        history.clear()
+        self.assertEqual(history.load(), [])
+
+
+class Models(unittest.TestCase):
+    def test_chosen_model_is_kept(self):
+        for mode in providers.MODES:
+            self.assertEqual(providers.pick_model(
+                {"provider": "gemini", "model": "gemini-9-pro", "mode": mode}, ["gemini-3-flash-preview"]),
+                "gemini-9-pro")
+
+    def test_auto_and_superfast(self):
+        self.assertEqual(providers.pick_model({"provider": "gemini", "model": "auto", "mode": "fast"},
+                                              ["gemini-3.5-flash-lite"]), "gemini-3.5-flash-lite")
+        have = ["claude-haiku-4-5-20251001", "claude-haiku-5-5", "claude-opus-5-5"]
+        cfg = {"provider": "anthropic", "model": "claude-opus-5-5", "mode": "superfast"}
+        self.assertEqual(providers.pick_model(cfg, have), "claude-haiku-5-5")
+        self.assertEqual(providers.pick_model({**cfg, "mode": "fast"}, have), "claude-opus-5-5")
+
+
+class Turns(unittest.TestCase):
+    def setUp(self):
+        import main
+        self.main, self.events = main, []
+        config.save({"nickname": "Nova", "provider": "ollama", "model": "m", "voice_enabled": False})
+        self.a = main.Assistant(mock.Mock(push=self.events.append))
+        self.a.reset()
+
+    def replies(self, n=1):
+        for _ in range(100):
+            got = [e["text"] for e in self.events if e["type"] == "chat" and e["role"] == "assistant"]
+            if len(got) >= n:
+                return got
+            time.sleep(.05)
+        self.fail(f"no reply: {self.events}")
+
+    def test_stop_frees_a_stuck_turn_and_blocks_its_tools(self):
+        release, ran = threading.Event(), []
+
+        class Slow(providers.Session):
+            def turns(self): return 0
+            def run(self, text, execute, emit, max_steps=8, quick=None, on_text=None):
+                if "slow" not in text:
+                    return "second"
+                release.wait(5)
+                execute("open_app", {"name": "chrome"})
+                return "late"
+
+        with mock.patch.object(providers, "make_session", lambda c, s, t: Slow(c, s, t)), \
+                mock.patch.object(tools, "execute", lambda n, a: ran.append(n) or "ok"):
+            self.a.submit("slow please")
+            time.sleep(.3)
+            self.a.stop()
+            self.assertEqual(self.replies(), ["Rok diya."])
+            self.a.submit("tell me")
+            self.assertEqual(self.replies(2)[1], "second")
+            release.set()
+            time.sleep(.3)
+        self.assertEqual(ran, [])
+        self.assertNotIn("late", self.replies(2))
+
+    def test_open_mic_needs_the_name(self):
+        with mock.patch.object(self.a, "submit") as submit:
+            self.a._on_heard("computer band karo", False)
+            submit.assert_not_called()
+            self.a._on_heard("Nova volume 50", False)
+            submit.assert_called_once_with("volume 50", source="voice")
+
+    def test_reply_is_spoken_while_it_is_written(self):
+        config.save({"voice_enabled": True})
+        self.a.reset()
+        seen_early = []
+
+        class Live(providers.Session):
+            def turns(self): return 0
+            def run(inner, text, execute, emit, max_steps=8, quick=None, on_text=None):
+                on_text("Notepad khol raha hoon. ")
+                time.sleep(.3)
+                seen_early.extend(e["text"] for e in self.events if e["type"] == "speak")
+                on_text("Version 3.5 hai.")
+                return "Notepad khol raha hoon. Version 3.5 hai."
+
+        with mock.patch.object(providers, "make_session", lambda c, s, t: Live(c, s, t)), \
+                mock.patch.object(self.main.voice, "synthesize", lambda t, v: None):
+            self.a.submit("tell me")
+            self.replies()
+            time.sleep(.3)
+        self.assertEqual(seen_early, ["Notepad khol raha hoon."])
+        spoken = [e["text"] for e in self.events if e["type"] == "speak"]
+        self.assertEqual(spoken, ["Notepad khol raha hoon.", "Version 3.5 hai."])   # each once
+        self.assertEqual([e["total"] for e in self.events if e["type"] == "speak_end"], [2])
+
+
+class Streams(unittest.TestCase):
+    """The wire formats, with recorded-style answers."""
+
+    def _reply(self, *chunks):
+        import json
+        r = mock.Mock(ok=True, status_code=200)
+        r.iter_lines.return_value = [b"data: " + json.dumps(c).encode() for c in chunks] + [b"", b"data: [DONE]"]
+        return r
+
+    def _run(self, cfg, *replies):
+        said, ran = [], []
+        s = providers.make_session(cfg, "sys", tools.schemas())
+        with mock.patch.object(providers._http, "post", side_effect=replies):
+            out = s.run("hi", lambda n, a: ran.append((n, a)) or "ok", None, on_text=said.append)
+        return out, "".join(said).replace("\n", ""), ran, s
+
+    def test_openai(self):
+        d = lambda **k: {"choices": [{"delta": k}]}
+        out, said, ran, s = self._run(
+            {"provider": "openai", "model": "m", "api_key": "k"},
+            self._reply(d(content="Kar "), d(content="raha hoon."),
+                        d(tool_calls=[{"index": 0, "id": "a", "function": {"name": "open_app", "arguments": ""}}]),
+                        d(tool_calls=[{"index": 0, "function": {"arguments": '{"name": '}}]),
+                        d(tool_calls=[{"index": 0, "function": {"arguments": '"chrome"}'}}])),
+            self._reply(d(content="Ho gaya.")))
+        self.assertEqual((said, ran), ("Kar raha hoon.Ho gaya.", [("open_app", {"name": "chrome"})]))
+        self.assertEqual(out, "Kar raha hoon. Ho gaya.")
+        self.assertEqual(s.messages[3], {"role": "tool", "tool_call_id": "a", "content": "ok"})
+
+    def test_gemini(self):
+        c = lambda *p: {"candidates": [{"content": {"parts": list(p)}}]}
+        out, said, ran, s = self._run(
+            {"provider": "gemini", "model": "m", "api_key": "k"},
+            self._reply(c({"text": "Kar raha hoon."}),
+                        c({"functionCall": {"name": "open_app", "args": {"name": "x"}}, "thoughtSignature": "z"})),
+            self._reply(c({"text": "Ho gaya."})))
+        self.assertEqual((said, ran), ("Kar raha hoon.Ho gaya.", [("open_app", {"name": "x"})]))
+        self.assertEqual(s.contents[1]["parts"][1]["thoughtSignature"], "z")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,8 +15,11 @@ the model answers in plain text.
 """
 from __future__ import annotations
 
+import functools
 import json
+import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 import requests
@@ -26,7 +29,7 @@ PRESETS: dict[str, dict] = {
                    "base": "https://api.anthropic.com", "model": "claude-opus-5-5"},
     "gemini":     {"label": "Google Gemini", "kind": "gemini",
                    "base": "https://generativelanguage.googleapis.com/v1beta",
-                   "model": "gemini-flash-latest"},
+                   "model": "auto"},           # auto = the speed mode picks the model
     "openai":     {"label": "OpenAI", "kind": "openai",
                    "base": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
     "groq":       {"label": "Groq", "kind": "openai",
@@ -53,7 +56,7 @@ PRESETS: dict[str, dict] = {
 # Claude models that take output_config.effort and the refusal fallback.
 _CLAUDE_EFFORT = ("claude-opus-5", "claude-sonnet-5", "claude-fable-5",
                   "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
-                  "claude-sonnet-4-6")
+                  "claude-sonnet-4-6", "claude-haiku-5")
 _CLAUDE_FALLBACK = ("claude-opus-5-5", "claude-opus-5", "claude-fable-5-1",
                     "claude-sonnet-5-5")
 
@@ -77,7 +80,6 @@ def fallback_models(cfg: dict, available: list[str]) -> list[str]:
     skip = ("image", "tts", "audio", "live", "embed", "thinking", "vision", "omni",
             "guard", "whisper", "moderation", "realtime", "search", "transcribe")
     cands = [m for m in available if m != cur and not any(s in m.lower() for s in skip)]
-    import re
 
     def ver(m: str) -> float:          # newest first; "-latest" aliases count as new
         if "latest" in m:
@@ -135,27 +137,62 @@ def _http_error(r: requests.Response) -> ProviderError:
     return ProviderError(f"HTTP {r.status_code}: {str(msg)[:300]} {hint}".strip(), r.status_code)
 
 
+# Reusing the connection saves the TLS handshake on every step of a turn.
+_http = requests.Session()
+
+
 def _post_retry(url: str, headers: dict, body: dict) -> requests.Response:
-    """POST once more after a dropped connection - Wi-Fi blips are common and a
-    second try usually lands. A real outage still surfaces as a network error."""
+    """POST a streaming request, once more after a dropped connection - Wi-Fi blips
+    are common and a second try usually lands. A real outage still surfaces."""
     for attempt in (0, 1):
         try:
-            return requests.post(url, headers=headers, json=body, timeout=120)
+            return _http.post(url, headers=headers, json=body, timeout=(10, 60), stream=True)
         except requests.RequestException as e:
             if attempt:
                 raise ProviderError(f"Network error: {e}", -1)
-            time.sleep(0.8)
+            time.sleep(0.5)
+
+
+def _sse(r: requests.Response):
+    """The JSON objects of a server-sent-event stream."""
+    try:
+        for line in r.iter_lines():
+            if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
+                yield json.loads(line[5:])
+    except (requests.RequestException, json.JSONDecodeError) as e:
+        raise ProviderError(f"Network error: {e}", -1)
+    finally:
+        r.close()
+
+
+class _Tools:
+    """Runs a step's tools in order on one side thread, so each starts the moment
+    the model has finished asking for it, while the rest is still arriving."""
+
+    def __init__(self, execute):
+        self.execute, self.pool, self.jobs = execute, ThreadPoolExecutor(1), []
+
+    def add(self, name: str, args: dict) -> None:
+        self.jobs.append((name, args, self.pool.submit(self.execute, name, args)))
+
+    def results(self) -> list[tuple[str, dict, str]]:
+        try:
+            return [(n, a, f.result()) for n, a, f in self.jobs]
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
 
 def list_models(cfg: dict) -> list[str]:
     kind = preset(cfg.get("provider", "")).get("kind")
     key, base = cfg.get("api_key", ""), _base(cfg)
     if kind == "anthropic":
-        import anthropic
-        client = anthropic.Anthropic(api_key=key, timeout=20, max_retries=1)
-        return [m.id for m in client.models.list(limit=100)]
+        client = _claude(key, cfg.get("base_url", ""))
+        return [m.id for m in client.models.list(limit=100, timeout=15)]
     if kind == "gemini":
-        r = requests.get(f"{base}/models", headers={"x-goog-api-key": key},
+        r = _http.get(f"{base}/models", headers={"x-goog-api-key": key},
                          params={"pageSize": 200}, timeout=20)
         if not r.ok:
             raise _http_error(r)
@@ -165,7 +202,7 @@ def list_models(cfg: dict) -> list[str]:
                 out.append(m["name"].split("/", 1)[-1])
         return out
     headers = {"Authorization": f"Bearer {key}"} if key else {}
-    r = requests.get(f"{base}/models", headers=headers, timeout=20)
+    r = _http.get(f"{base}/models", headers=headers, timeout=20)
     if not r.ok:
         raise _http_error(r)
     return sorted(m.get("id", "") for m in r.json().get("data", []) if m.get("id"))
@@ -197,11 +234,23 @@ class Session:
         raise NotImplementedError
 
     def run(self, text: str, execute: ToolExec, emit: Emit, max_steps: int = 8,
-            quick: Quick | None = None) -> str:
+            quick: Quick | None = None, on_text: Callable[[str], None] = lambda t: None) -> str:
+        """Returns the whole reply; `on_text` gets it piece by piece as it is written."""
         raise NotImplementedError
 
     def vision(self, image_b64: str, prompt: str) -> str:
         raise NotImplementedError
+
+
+@functools.lru_cache(2)
+def _claude(key: str, base_url: str):
+    """One client per key, so its open connection is reused between turns."""
+    import anthropic
+    import httpx2
+    # Keep the connection open between requests: by default it closes after 5 s.
+    http = anthropic.DefaultHttpxClient(limits=httpx2.Limits(keepalive_expiry=120))
+    return anthropic.Anthropic(api_key=key, base_url=base_url or None, timeout=60, max_retries=1,
+                               http_client=http)
 
 
 class AnthropicSession(Session):
@@ -209,9 +258,7 @@ class AnthropicSession(Session):
         super().__init__(cfg, system, tools)
         import anthropic
         self._anthropic = anthropic
-        self.client = anthropic.Anthropic(api_key=cfg.get("api_key"),
-                                          base_url=cfg.get("base_url") or None,
-                                          timeout=120, max_retries=2)
+        self.client = _claude(cfg.get("api_key", ""), cfg.get("base_url", ""))
         self.messages: list = []
         self._tools = [{"name": t["name"], "description": t["description"],
                         "input_schema": t["parameters"]} for t in tools]
@@ -219,24 +266,30 @@ class AnthropicSession(Session):
     def turns(self):
         return len(self.messages)
 
-    def _create(self, messages, tools=True):
-        kw = dict(model=self.model, max_tokens=4096, system=self.system, messages=messages)
+    def _create(self, messages, tools=True, on_text=lambda t: None, on_tool=None):
+        """Stream one response. `on_tool(name, args)` fires as each tool call completes."""
+        kw = dict(model=self.model, max_tokens=4096, system=self.system, messages=messages,
+                  cache_control={"type": "ephemeral"})
         if tools and self._tools:
             kw["tools"] = self._tools
         if self.model.startswith(_CLAUDE_EFFORT):
             # The speed mode sets the effort; chat-length replies default to low.
             kw["output_config"] = {"effort": self.cfg.get("_effort") or "low"}
-        a = self._anthropic
+        a, api = self._anthropic, self.client.messages
+        if self.model in _CLAUDE_FALLBACK:
+            api = self.client.beta.messages
+            kw.update(betas=["server-side-fallback-2026-07-01"], extra_body={"fallbacks": "default"})
         try:
-            if self.model in _CLAUDE_FALLBACK:
-                try:
-                    return self.client.beta.messages.create(
-                        betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
-                except TypeError:
-                    return self.client.beta.messages.create(
-                        betas=["server-side-fallback-2026-07-01"],
-                        extra_body={"fallbacks": "default"}, **kw)
-            return self.client.messages.create(**kw)
+            with api.stream(**kw) as s:
+                for ev in s:
+                    if ev.type == "text":
+                        on_text(ev.text)
+                    elif ev.type == "content_block_stop" and ev.content_block.type == "text":
+                        on_text("\n")
+                    elif ev.type == "content_block_stop" and on_tool \
+                            and ev.content_block.type == "tool_use":
+                        on_tool(ev.content_block.name, dict(ev.content_block.input or {}))
+                return s.get_final_message()
         except a.AuthenticationError:
             raise ProviderError("API key galat hai (401).", 401)
         except a.NotFoundError:
@@ -248,41 +301,59 @@ class AnthropicSession(Session):
         except a.APIConnectionError:
             raise ProviderError("Network error - internet check karo.", -1)
 
-    def run(self, text, execute, emit, max_steps=8, quick=None):
+    def run(self, text, execute, emit, max_steps=8, quick=None, on_text=lambda t: None):
         self.messages.append({"role": "user", "content": text})
+        said = ""
         for _ in range(max_steps):
-            resp = self._create(self.messages)
+            tools = _Tools(execute)
+            # With a refusal fallback, a declined attempt's tool calls must not run,
+            # so there the tools wait for the finished message.
+            early = self.model not in _CLAUDE_FALLBACK
+            try:
+                resp = self._create(self.messages, on_text=on_text, on_tool=tools.add if early else None)
+            except BaseException:
+                tools.close()
+                raise
             # Append the full content (thinking blocks included) - history stays append-only.
             self.messages.append({"role": "assistant", "content": resp.content})
             if resp.stop_reason == "refusal":
+                tools.close()
                 return "Maaf kijiye, is request mein main madad nahi kar sakta."
-            calls = [b for b in resp.content if getattr(b, "type", "") == "tool_use"]
-            if not calls:
-                return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
-            results, done = [], []
-            for c in calls:
-                out = execute(c.name, dict(c.input or {}))
-                results.append({"type": "tool_result", "tool_use_id": c.id, "content": out})
-                done.append((c.name, dict(c.input or {}), out))
-            self.messages.append({"role": "user", "content": results})
+            said += "".join(b.text for b in resp.content if b.type == "text") + " "
+            calls = [b for b in resp.content if b.type == "tool_use"]
+            if resp.stop_reason != "tool_use":
+                tools.close()
+                if calls:                        # cut off by max_tokens inside a tool call
+                    raise ProviderError("Jawab beech mein kat gaya - dobara bolo.")
+                return said.strip()
+            if not early:
+                for c in calls:
+                    tools.add(c.name, dict(c.input or {}))
+            done = tools.results()
+            self.messages.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": c.id, "content": out}
+                for c, (_, _, out) in zip(calls, done)]})
             fast = _quick_reply(done, quick)
             if fast:
+                if not said.strip():
+                    on_text(fast)
                 self.messages.append({"role": "assistant", "content": fast})
-                return fast
-        return "Bahut saare steps ho gaye, yahin rok raha hoon."
+                return said.strip() or fast
+            on_text("\n")                         # what comes next is a new sentence
+        return said + "Bahut saare steps ho gaye, yahin rok raha hoon."
 
     def vision(self, image_b64, prompt):
         resp = self._create([{"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                          "data": image_b64}},
             {"type": "text", "text": prompt}]}], tools=False)
-        return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+        return "".join(b.text for b in resp.content if b.type == "text")
 
 
 class GeminiSession(Session):
     def __init__(self, cfg, system, tools):
         super().__init__(cfg, system, tools)
-        self.url = f"{_base(cfg)}/models/{self.model}:generateContent"
+        self.url = f"{_base(cfg)}/models/{self.model}:streamGenerateContent?alt=sse"
         self.headers = {"x-goog-api-key": cfg.get("api_key", ""),
                         "Content-Type": "application/json"}
         self.contents: list = []
@@ -294,52 +365,62 @@ class GeminiSession(Session):
     def turns(self):
         return len(self.contents)
 
-    def _post(self, body):
+    def _post(self, body, on_text=lambda t: None, on_tool=lambda n, a: None):
         if self.think:
             body = {**body, "generationConfig": {"thinkingConfig": {"thinkingLevel": self.think}}}
         r = _post_retry(self.url, self.headers, body)
         if r.status_code == 400 and self.think and "think" in r.text.lower():
             self.think = None                   # model has no thinking levels - drop it
             body.pop("generationConfig", None)
-            return self._post(body)
+            return self._post(body, on_text, on_tool)
         if not r.ok:
             raise _http_error(r)
-        data = r.json()
-        cands = data.get("candidates") or []
-        if not cands:
-            reason = (data.get("promptFeedback") or {}).get("blockReason", "empty response")
+        parts, reason = [], "empty response"
+        for data in _sse(r):
+            reason = (data.get("promptFeedback") or {}).get("blockReason", reason)
+            for cand in (data.get("candidates") or [])[:1]:
+                for p in (cand.get("content") or {}).get("parts", []):
+                    parts.append(p)              # kept verbatim (thought signatures)
+                    if "functionCall" in p:
+                        on_text("\n")
+                        on_tool(p["functionCall"].get("name", ""), dict(p["functionCall"].get("args") or {}))
+                    elif p.get("text") and not p.get("thought"):
+                        on_text(p["text"])
+        if not parts:
             raise ProviderError(f"Gemini ne jawab nahi diya ({reason}).")
-        return cands[0].get("content") or {"role": "model", "parts": []}
+        return {"role": "model", "parts": parts}
 
-    def run(self, text, execute, emit, max_steps=8, quick=None):
+    def run(self, text, execute, emit, max_steps=8, quick=None, on_text=lambda t: None):
         self.contents.append({"role": "user", "parts": [{"text": text}]})
+        said = ""
         for _ in range(max_steps):
             body = {"systemInstruction": {"parts": [{"text": self.system}]},
                     "contents": self.contents}
             if self.tools:
                 body["tools"] = self._tools
-            content = self._post(body)
-            content.setdefault("role", "model")
-            content.setdefault("parts", [])
-            self.contents.append(content)       # kept verbatim (thought signatures)
+            tools = _Tools(execute)
+            try:
+                content = self._post(body, on_text, tools.add)
+            except BaseException:
+                tools.close()
+                raise
+            self.contents.append(content)
+            said += "".join(p.get("text", "") for p in content["parts"] if not p.get("thought")) + " "
             calls = [p["functionCall"] for p in content["parts"] if "functionCall" in p]
+            done = tools.results()
             if not calls:
-                return "".join(p.get("text", "") for p in content["parts"]
-                               if not p.get("thought")).strip()
-            parts, done = [], []
-            for c in calls:
-                out = execute(c.get("name", ""), dict(c.get("args") or {}))
-                fr = {"name": c.get("name", ""), "response": {"result": out}}
-                if c.get("id"):
-                    fr["id"] = c["id"]
-                parts.append({"functionResponse": fr})
-                done.append((c.get("name", ""), dict(c.get("args") or {}), out))
-            self.contents.append({"role": "user", "parts": parts})
+                return said.strip()
+            self.contents.append({"role": "user", "parts": [{"functionResponse": {
+                "name": n, "response": {"result": out}, **({"id": c["id"]} if c.get("id") else {})}}
+                for c, (n, _, out) in zip(calls, done)]})
             fast = _quick_reply(done, quick)
             if fast:
+                if not said.strip():
+                    on_text(fast)
                 self.contents.append({"role": "model", "parts": [{"text": fast}]})
-                return fast
-        return "Bahut saare steps ho gaye, yahin rok raha hoon."
+                return said.strip() or fast
+            on_text("\n")
+        return said + "Bahut saare steps ho gaye, yahin rok raha hoon."
 
     def vision(self, image_b64, prompt):
         content = self._post({"contents": [{"role": "user", "parts": [
@@ -364,47 +445,66 @@ class OpenAISession(Session):
     def turns(self):
         return len(self.messages) - 1
 
-    def _post(self, messages, tools=True):
-        body = {"model": self.model, "messages": messages}
+    def _post(self, messages, tools=True, on_text=lambda t: None):
+        body = {"model": self.model, "messages": messages, "stream": True}
         if tools and self._tools_ok and self._tools:
             body["tools"] = self._tools
         r = _post_retry(self.url, self.headers, body)
         if not r.ok and "tools" in body and r.status_code == 400 and "tool" in r.text.lower():
             # Model without function calling: carry on as a plain chat model.
             self._tools_ok = False
-            return self._post(messages, tools=False)
+            return self._post(messages, False, on_text)
         if not r.ok:
             raise _http_error(r)
-        return r.json()["choices"][0]["message"]
+        text, calls = "", {}
+        for data in _sse(r):
+            for ch in (data.get("choices") or [])[:1]:
+                d = ch.get("delta") or {}
+                if d.get("content"):
+                    text += d["content"]
+                    on_text(d["content"])
+                if d.get("tool_calls") and not calls:
+                    on_text("\n")
+                for c in d.get("tool_calls") or []:
+                    i, fn = c.get("index", len(calls)), c.get("function") or {}
+                    call = calls.setdefault(i, {"id": "", "type": "function",
+                                                "function": {"name": "", "arguments": ""}})
+                    call["id"] = c.get("id") or call["id"]
+                    call["function"]["name"] += fn.get("name") or ""
+                    call["function"]["arguments"] += fn.get("arguments") or ""
+        msg = {"role": "assistant", "content": text}
+        if calls:
+            msg["tool_calls"] = [calls[i] for i in sorted(calls)]
+        return msg
 
-    def run(self, text, execute, emit, max_steps=8, quick=None):
+    def run(self, text, execute, emit, max_steps=8, quick=None, on_text=lambda t: None):
         self.messages.append({"role": "user", "content": text})
+        said = ""
         for _ in range(max_steps):
-            msg = self._post(self.messages)
-            keep = {"role": "assistant", "content": msg.get("content") or ""}
-            if msg.get("tool_calls"):
-                keep["tool_calls"] = msg["tool_calls"]
-            self.messages.append(keep)
-            calls = msg.get("tool_calls") or []
-            if not calls:
-                return (msg.get("content") or "").strip()
+            msg = self._post(self.messages, on_text=on_text)
+            self.messages.append(msg)
+            said += msg["content"] + " "
             done = []
-            for c in calls:
-                fn = c.get("function", {})
+            for c in msg.get("tool_calls") or []:
+                fn = c["function"]
                 try:
-                    args = json.loads(fn.get("arguments") or "{}")
+                    args = json.loads(fn["arguments"] or "{}")
                 except json.JSONDecodeError:
-                    args = {}
-                args = args if isinstance(args, dict) else {}
-                out = execute(fn.get("name", ""), args)
-                self.messages.append({"role": "tool", "tool_call_id": c.get("id", ""),
-                                      "content": out})
-                done.append((fn.get("name", ""), args, out))
+                    args = None
+                out = execute(fn["name"], args) if isinstance(args, dict) \
+                    else "Bad arguments: not valid JSON."
+                self.messages.append({"role": "tool", "tool_call_id": c["id"], "content": out})
+                done.append((fn["name"], args if isinstance(args, dict) else {}, out))
+            if not done:
+                return said.strip()
             fast = _quick_reply(done, quick)
             if fast:
+                if not said.strip():
+                    on_text(fast)
                 self.messages.append({"role": "assistant", "content": fast})
-                return fast
-        return "Bahut saare steps ho gaye, yahin rok raha hoon."
+                return said.strip() or fast
+            on_text("\n")
+        return said + "Bahut saare steps ho gaye, yahin rok raha hoon."
 
     def vision(self, image_b64, prompt):
         msg = self._post([{"role": "user", "content": [
@@ -416,9 +516,10 @@ class OpenAISession(Session):
 
 # ── speed modes ───────────────────────────────────────────────────────────────
 # Speed vs. depth. Every mode has every skill; slower modes give the AI more
-# room to think, which is what multi-step tasks need. Gemini lists are tried in
-# order (the first one this key can use wins); other providers keep the user's
-# model and change only how hard it thinks.
+# room to think, which is what multi-step tasks need. A model the user picked is
+# always kept, with two exceptions: "auto" on Gemini lets the mode pick from its
+# list (the first one this key can use wins), and SUPER FAST on Claude uses the
+# newest Haiku, because the big models answer no faster at low effort.
 MODES: dict[str, dict] = {
     "low": {"label": "LOW", "think": "high", "effort": "high", "steps": 12, "quick": False,
             "gemini": ["gemini-3.1-pro-preview", "gemini-pro-latest", "gemini-3.7-flash",
@@ -439,6 +540,20 @@ DEFAULT_MODE = "fast"
 
 def mode(cfg: dict) -> dict:
     return MODES.get(cfg.get("mode") or DEFAULT_MODE, MODES[DEFAULT_MODE])
+
+
+def pick_model(cfg: dict, available: list[str], usable: Callable[[str], bool] = lambda m: True) -> str:
+    """The model for this turn, before any fallback."""
+    kind, chosen = preset(cfg.get("provider", "")).get("kind"), cfg.get("model", "")
+    # "gemini-flash-latest" was the old default and is usually overloaded.
+    if kind == "gemini" and chosen in ("auto", "gemini-flash-latest"):
+        tier = [m for m in mode(cfg)["gemini"] if m in available or not available]
+        return next((m for m in tier if usable(m)), MODES["superfast"]["gemini"][0])
+    if kind == "anthropic" and cfg.get("mode") == "superfast":
+        haiku = [m for m in available if re.fullmatch(r"claude-haiku-\d+-\d+(-\d{8})?", m) and usable(m)]
+        ver = lambda m: [int(x) for x in re.findall(r"\d+", m)[:2]]
+        return max(haiku, key=ver, default=chosen)
+    return chosen
 
 
 def make_session(cfg: dict, system: str, tools: list[dict]) -> Session:

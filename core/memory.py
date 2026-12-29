@@ -5,7 +5,7 @@ import json
 import threading
 import time
 
-from core.config import DATA_DIR
+from core.config import DATA_DIR, write_json
 
 _FILE = DATA_DIR / "memory.json"
 _lock = threading.Lock()
@@ -19,8 +19,7 @@ def _load() -> list[dict]:
 
 
 def _save(items: list[dict]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    _FILE.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_json(_FILE, items)
 
 
 def facts() -> list[dict]:

@@ -7,6 +7,10 @@ import sys
 import threading
 from pathlib import Path
 
+from core import secret
+
+VERSION = "1.0.2"
+
 
 def base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -40,7 +44,15 @@ DEFAULTS: dict = {
     "mode": "fast",            # low | medium | fast | superfast  (see providers.MODES)
 }
 
-_lock = threading.Lock()
+_lock = threading.RLock()
+
+
+def write_json(path: Path, data) -> None:
+    """Write through a temp file, so a crash midway never leaves half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def load() -> dict:
@@ -49,18 +61,30 @@ def load() -> dict:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    out = dict(DEFAULTS)
-    out.update({k: v for k, v in data.items() if k in DEFAULTS})
-    return out
+        out = dict(DEFAULTS)
+        out.update({k: v for k, v in data.items() if k in DEFAULTS})
+        if data.get("api_key_enc"):
+            out["api_key"] = secret.unprotect(data["api_key_enc"])
+        elif out["api_key"] and secret.AVAILABLE:
+            _write(out)                      # older versions saved the key as plain text
+        return out
+
+
+def _write(cfg: dict) -> None:
+    data = dict(cfg)
+    enc = secret.protect(cfg.get("api_key", ""))
+    if enc:
+        data.pop("api_key")
+        data["api_key_enc"] = enc
+    write_json(CONFIG_FILE, data)
 
 
 def save(values: dict) -> dict:
-    cfg = load()
-    cfg.update({k: v for k, v in values.items() if k in DEFAULTS})
     with _lock:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    return cfg
+        cfg = load()
+        cfg.update({k: v for k, v in values.items() if k in DEFAULTS})
+        _write(cfg)
+        return cfg
 
 
 def is_configured(cfg: dict | None = None) -> bool:

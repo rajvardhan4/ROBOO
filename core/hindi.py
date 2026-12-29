@@ -1,0 +1,73 @@
+"""Hindi speech arrives in Devanagari ("क्रोम खोलो"), while the command patterns
+are written in Roman letters. This maps the everyday command words across."""
+from __future__ import annotations
+
+import difflib
+import re
+import unicodedata
+
+_GROUPS = {
+    "kholo": "खोलो खोलिए खोलिये ओपन", "khol": "खोल", "do": "दो दीजिए", "karo": "करो कीजिए करिए",
+    "kar": "कर", "chalu": "चालू", "start": "स्टार्ट", "band": "बंद बन्द", "roko": "रोको", "ruko": "रुको रुक",
+    "stop": "स्टॉप स्टाप", "chalao": "चलाओ चलाइए", "bajao": "बजाओ बजाइए", "lagao": "लगाओ",
+    "sunao": "सुनाओ", "gaana": "गाना", "gaane": "गाने", "song": "सॉन्ग सांग", "agla": "अगला",
+    "pichla": "पिछला", "next": "नेक्स्ट", "pause": "पॉज़ पॉज", "play": "प्ले",
+    "volume": "वॉल्यूम वॉल्युम वोल्यूम वाल्यूम", "awaaz": "आवाज़ आवाज", "mute": "म्यूट", "unmute": "अनम्यूट",
+    "badhao": "बढ़ाओ बढाओ", "badha": "बढ़ा बढा", "kam": "कम", "lock": "लॉक", "pc": "पीसी",
+    "computer": "कंप्यूटर कम्प्यूटर", "screen": "स्क्रीन", "mode": "मोड", "super": "सुपर",
+    "fast": "फास्ट फ़ास्ट", "medium": "मीडियम", "low": "लो",
+    "aur": "और", "phir": "फिर", "usme": "उसमें उसमे", "bhi": "भी", "likho": "लिखो", "ko": "को",
+    "mein": "में", "par": "पर", "ke": "के", "ka": "का", "ki": "की", "mat": "मत", "nahi": "नहीं नही",
+    "na": "ना न", "kya": "क्या", "kaise": "कैसे", "kyon": "क्यों", "percent": "प्रतिशत परसेंट",
+    "chrome": "क्रोम", "youtube": "यूट्यूब यूटयूब", "google": "गूगल", "gmail": "जीमेल",
+    "whatsapp": "व्हाट्सएप व्हाट्सऐप वॉट्सऐप वाट्सएप", "notepad": "नोटपैड", "calculator": "कैलकुलेटर",
+    "settings": "सेटिंग्स सेटिंग", "camera": "कैमरा", "spotify": "स्पॉटिफाई", "instagram": "इंस्टाग्राम",
+    "facebook": "फेसबुक", "firefox": "फायरफॉक्स", "edge": "एज", "incognito": "इनकॉग्निटो इन्कॉग्निटो",
+    "excel": "एक्सेल", "word": "वर्ड", "paint": "पेंट", "hey": "हे", "please": "प्लीज़ प्लीज", "zara": "ज़रा जरा",
+}
+_WORDS = {unicodedata.normalize("NFC", h): r for r, hs in _GROUPS.items() for h in hs.split()}
+_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_DEVA = re.compile(r"[\u0900-\u0963\u0966-\u097F]+")
+
+
+def romanise(text: str) -> str:
+    """Known command words become Roman; every other word is left as it was."""
+    return _DEVA.sub(lambda m: _WORDS.get(m.group(), m.group()),
+                     unicodedata.normalize("NFC", text).translate(_DIGITS))
+
+
+# Rough letter-by-letter sound of a Devanagari word, good enough to spot a name.
+_CONS = dict(zip("कखगघचछजझटठडढणतथदधनपफबभमयरलवशषसह",
+                 "k kh g gh ch chh j jh t th d dh n t th d dh n p f b bh m y r l v sh sh s h".split()))
+_VOW = dict(zip("अआइईउऊएऐओऔऑािीुूेैोौॉंँृ",
+                "a a i i u u e ai o au o a i i u u e ai o au o n n ri".split()))
+
+
+def _sound(word: str) -> str:
+    if not _DEVA.search(word):
+        out = word
+    else:
+        out, word = "", unicodedata.normalize("NFC", word).replace("\u093c", "")
+        for i, ch in enumerate(word):
+            if ch in _CONS:
+                nxt = word[i + 1:i + 2]
+                out += _CONS[ch] + ("a" if nxt in _CONS and nxt else "")
+            else:
+                out += _VOW.get(ch, "")
+    return re.sub(r"(.)\1+", r"\1", out.replace("w", "v").replace("y", "i"))
+
+
+def strip_wake(text: str, name: str) -> str | None:
+    """"hey Nova, chrome kholo" -> "chrome kholo"; None when the name is not among
+    the first three words. The recogniser misspells names, so close is enough."""
+    want = _sound(re.sub(r"\s+", "", name.lower()))
+    if not want:
+        return None
+    words = text.strip().split()
+    size = max(1, len(name.split()))
+    for i in range(min(3, len(words))):
+        got = _sound(re.sub(r"[^\w\u0900-\u097F]", "", "".join(words[i:i + size]).lower()))
+        # Short names ("Raj") must match exactly, or ordinary words would wake it.
+        if got == want or (len(want) >= 4 and difflib.SequenceMatcher(None, got, want).ratio() >= .8):
+            return " ".join(words[i + size:])
+    return None

@@ -13,13 +13,23 @@ from __future__ import annotations
 import re
 
 from core import tools
+from core.hindi import romanise
 
 # Tools that only look things up - repeating them changes nothing on the PC.
 READ_ONLY = {"web_search", "get_weather", "system_status", "list_files", "read_file",
              "look_at_screen", "wait"}
 
 _FAIL = ("failed", "could not", "not found", "unknown tool", "bad arguments",
-         "declined", "no running process", "not available")
+         "declined", "not available")
+
+
+def failed(out: str) -> bool:
+    return any(w in out.lower()[:120] for w in _FAIL)
+
+
+def _plain(text: str) -> str:
+    """Lower case, no timestamp, Hindi command words in Roman letters."""
+    return romanise(re.sub(r"^\[[^\]]*\]\s*", "", text)).lower().strip(" .!?।")
 
 
 def _hinglish(cfg: dict) -> bool:
@@ -31,7 +41,7 @@ def _title(s: str) -> str:
 
 
 def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
-    if any(w in out.lower()[:120] for w in _FAIL):
+    if failed(out):
         return None                       # let the AI explain what went wrong
     hi = _hinglish(cfg)
     if name == "open_app":
@@ -51,8 +61,9 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
             return "Mute kar diya." if hi else "Muted."
         if args.get("mute") is False:
             return "Unmute kar diya." if hi else "Unmuted."
-        if args.get("level") is not None:
-            lv = int(float(args["level"]))
+        m = re.search(r"(\d+)%", out)
+        if m and (args.get("level") is not None or args.get("change") is not None):
+            lv = int(m.group(1))                # what it really is now
             return f"Volume {lv} percent kar diya." if hi else f"Volume set to {lv} percent."
         return None                       # a volume *reading* needs real phrasing
     if name == "media_control":
@@ -79,13 +90,27 @@ _MULTI = re.compile(r",|\b(aur|and|phir|fir|then|also|uske baad|after that|usme|
 def single_step(text: str) -> bool:
     """True for a request that is one action ("chrome kholo"), so the turn may end
     as soon as that action is done. Anything that looks multi-step returns False."""
-    t = re.sub(r"^\[[^\]]*\]\s*", "", text).lower()
-    return len(t.split()) <= 9 and not _MULTI.search(t)
+    t = _plain(text)
+    # A script the pattern above cannot read might hide an "and": let the AI finish.
+    return t.isascii() and len(t.split()) <= 9 and not _MULTI.search(t)
+
+
+# "incognito mat kholo", "volume kaise badhaye": never act on these directly.
+_NOT_A_COMMAND = re.compile(r"\b(mat|nahi|nahin|na|not|don'?t|never|without|kya|kaise|kyon|kyun|"
+                            r"kab|kaun|what|why|how|when|which|who|is|are)\b")
+_STOP = re.compile(r"(stop|cancel|stop it|ruko|ruk jao|rok do|bas|bas karo|chup|chup karo|"
+                   r"band karo|cancel karo|stop karo)")
+
+
+def stop_command(text: str, nick: str = "") -> bool:
+    return bool(_STOP.fullmatch(_clean(text, nick)))
 
 
 def mode_command(text: str) -> str | None:
     """'super fast mode', 'fast mode on', 'medium mode', 'low mode' -> mode name."""
-    t = re.sub(r"^\[[^\]]*\]\s*", "", text).lower().strip(" .!?")
+    t = _plain(text)
+    if _NOT_A_COMMAND.search(t):
+        return None
     if not re.search(r"\bmode\b", t) or len(t.split()) > 6:
         return None
     if re.search(r"super\s*fast|superfast|turbo", t):
@@ -106,7 +131,7 @@ _KNOWN = set(tools._APP_ALIASES) | set(tools._WEB_APPS) | set(tools._BROWSERS)
 
 
 def _clean(text: str, nick: str) -> str:
-    t = re.sub(r"^\[[^\]]*\]\s*", "", text).strip().lower().rstrip(".!?। ")
+    t = _plain(text)
     words = [w for w in (nick.lower(), "please", "plz", "zara", "jaldi", "hey", "ok", "okay")
              if w]
     for _ in range(3):
@@ -118,10 +143,13 @@ def _clean(text: str, nick: str) -> str:
 def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
     """Return (tool, args) for a clear everyday command, else None."""
     t = _clean(text, cfg.get("nickname", ""))
-    if not t or len(t.split()) > 7:
+    if not t or len(t.split()) > 7 or _NOT_A_COMMAND.search(t):
         return None
 
-    if re.search(r"incognito|inprivate|private (window|mode|tab)", t):
+    private = r"(?:incognito|inprivate|private (?:window|mode|tab))"
+    if re.search(private, t) and (
+            re.search(r"\b(kholo|khol|open|chalu|start|launch)\b", t)
+            or re.fullmatch(rf"(?:\w+ )?{private}(?: mode| window)?", t)):
         b = next((x for x in ("edge", "firefox", "brave") if x in t), "chrome")
         m = re.search(r"(?:mein|me|in)\s+([a-z0-9.]+)\s+(?:kholo|khol|open)", t)
         site = m.group(1) if m and m.group(1) in tools._WEB_APPS else ""
@@ -135,9 +163,17 @@ def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
             return "open_app", {"name": target}
         return None
 
-    m = re.search(r"\bvolume\s*(?:ko\s*)?(\d{1,3})\b|\b(\d{1,3})\s*(?:%|percent)?\s*volume\b", t)
+    # "volume 50" sets it; "volume 20 badha do" changes it by 20.
+    m = re.fullmatch(r"(?:volume|awaaz|awaz)\s*(?:ko\s*)?(\d{1,3})?\s*(?:%|percent)?\s*(?:se\s*)?"
+                     r"(badhao|badha do|kam karo|kam kar do|up|down|increase|decrease)", t)
     if m:
-        return "set_volume", {"level": min(100, int(m.group(1) or m.group(2)))}
+        by = int(m.group(1) or 10)
+        up = m.group(2).startswith(("badha", "up", "increase"))
+        return "set_volume", {"change": by if up else -by}
+    m = re.fullmatch(r"(?:set )?(?:the )?(?:volume|awaaz|awaz)\s*(?:ko\s*|to\s*)?(\d{1,3})\s*"
+                     r"(?:%|percent)?\s*(?:(?:par\s*|pe\s*)?(?:karo|kar do|set karo))?", t)
+    if m:
+        return "set_volume", {"level": min(100, int(m.group(1)))}
     if re.fullmatch(r"(un\s?mute|unmute karo|unmute kar do|awaaz chalu karo)", t):
         return "set_volume", {"mute": False}
     if re.fullmatch(r"(mute|mute karo|mute kar do|awaaz band karo|awaz band karo)", t):
