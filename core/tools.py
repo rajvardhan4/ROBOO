@@ -29,7 +29,7 @@ from typing import Callable
 import psutil
 import requests
 
-from core import config, memory, reminders, screen, winutil
+from core import config, files, memory, reminders, screen, winutil
 
 IS_WIN = platform.system() == "Windows"
 _NO_WIN = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WIN else {}
@@ -770,6 +770,12 @@ def _guard(f: Path) -> None:
         raise ValueError("blocked - this place holds passwords or keys")
 
 
+def _one(f: Path) -> Path:
+    """The file meant, when it was said roughly and only one fits."""
+    found = files.match(f)
+    return found[0] if len(found) == 1 else f
+
+
 @tool("list_files", "List files in a folder (desktop, downloads, documents or any path).",
       {"folder": _s("Folder path or name like 'downloads'")}, ["folder"])
 def list_files(folder: str) -> str:
@@ -784,7 +790,7 @@ def list_files(folder: str) -> str:
 @tool("read_file", "Read a text file's contents (first 20k characters).",
       {"path": _s("File path")}, ["path"])
 def read_file(path: str) -> str:
-    f = _path(path)
+    f = _one(_path(path))
     _guard(f)
     if not f.is_file():
         return f"File not found: {f}"
@@ -821,7 +827,7 @@ _DOCUMENTS = {".txt", ".md", ".csv", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".
       "that is not an ordinary document, picture or media file.",
       {"path": _s("File or folder path")}, ["path"])
 def open_path(path: str) -> str:
-    f = _path(path)
+    f = _one(_path(path))
     _guard(f)
     if not f.exists():
         return f"File not found: {f}"
@@ -831,6 +837,92 @@ def open_path(path: str) -> str:
     _launched()
     os.startfile(str(f)) if IS_WIN else subprocess.Popen(["xdg-open", str(f)])
     return f"Opened {f}."
+
+
+@tool("manage_files", "Move, copy, rename or delete files and folders, or make a new folder. "
+      "Delete puts them in the Recycle Bin after asking the user. Never overwrites. 'undo' reverses "
+      "the last move, rename or copy.",
+      {"action": {"type": "string", "enum": ["move", "copy", "rename", "delete", "new_folder", "undo"]},
+       "path": _s("The file or folder, e.g. downloads/report.pdf; downloads/*.pdf for all PDFs. "
+                  "A rough name is fine: downloads/report"),
+       "to": _s("move/copy: the destination folder, e.g. documents/Bills. rename: only the new name")},
+      ["action"])
+def manage_files(action: str, path: str = "", to: str = "") -> str:
+    if action == "undo":
+        return files.undo()
+    if not path.strip():
+        return "Bad arguments: which file?"
+    f = _path(path)
+    _guard(f)
+    if action == "new_folder":
+        if f.exists():
+            return f"The folder already exists: {f}"
+        if not _in_user_folders(f) and not ctx.confirm("NEW FOLDER", str(f)):
+            return "The user declined; no folder was made."
+        f.mkdir(parents=True)
+        return f"Made the folder {f}."
+
+    found = files.match(f)
+    if not found:
+        return f"File not found: nothing like '{f.name}' in {f.parent}."
+    pattern = any(c in f.name for c in "*?")
+    if len(found) > 1 and not pattern:
+        return "Nothing changed yet - several match. Ask the user which one: " + ", ".join(p.name for p in found[:12])
+    if len(found) > 300:
+        return f"Could not do it: {len(found)} files match, that is too many at once."
+    for p in found:
+        _guard(p)
+        if files.protected(p):
+            return f"Could not do it: {p} belongs to Windows, a program, or is a main folder."
+    listing = "\n".join(str(p) for p in found[:12]) + (f"\n... and {len(found) - 12} more" if len(found) > 12 else "")
+    inside = all(_in_user_folders(p) for p in found)
+
+    if action == "delete":
+        if not ctx.confirm("DELETE", f"{listing}\n\n{len(found)} item(s), to the Recycle Bin."):
+            return "The user declined; nothing was deleted."
+        left = files.recycle(found)
+        if left:
+            return f"Could not delete {left[0].name}: it is probably open in a program."
+        return f"Moved to the Recycle Bin: {', '.join(p.name for p in found[:5])}" + (
+            f" and {len(found) - 5} more." if len(found) > 5 else ".")
+
+    if not to.strip():
+        return "Bad arguments: 'to' is missing."
+    if action == "rename":
+        if len(found) > 1:
+            return "Could not rename: name one file at a time."
+        name = to.strip().replace("\\", "/").rsplit("/", 1)[-1]
+        if re.search(r'[<>:"|?*]', name):
+            return "Bad arguments: a file name cannot contain < > : \" | ? *"
+        if not found[0].is_dir() and not Path(name).suffix:
+            name += found[0].suffix              # "report" stays a PDF
+        pairs = [(found[0], found[0].with_name(name))]
+        new_type = not found[0].is_dir() and Path(name).suffix.lower() != found[0].suffix.lower()
+        if pairs[0][1].exists() and pairs[0][1] != found[0] and name.lower() != found[0].name.lower():
+            return f"Could not rename: {name} already exists there."
+    elif action in ("move", "copy"):
+        folder = _path(to)
+        _guard(folder)
+        if folder.is_file():
+            return f"Could not {action}: {folder} is a file, not a folder."
+        if any(folder.is_relative_to(p) for p in found):
+            return f"Could not {action}: a folder cannot go into itself."
+        if action == "move" and all(p.parent == folder for p in found):
+            return f"It is already in {folder}."
+        inside, new_type = inside and _in_user_folders(folder), False
+        pairs = []
+        for p in found:
+            pairs.append((p, files.free_name(folder / p.name)))
+    else:
+        return "Bad arguments: unknown action."
+    # Undoable changes in the user's own folders just happen; the rest asks.
+    if (not inside or len(found) > 1 or new_type) and not ctx.confirm(
+            action.upper(), f"{listing}\n\n-> {pairs[0][1] if len(pairs) == 1 else pairs[0][1].parent}"):
+        return "The user declined; nothing was changed."
+    (files.copy if action == "copy" else files.move)(pairs)
+    done = {"move": "Moved", "copy": "Copied", "rename": "Renamed"}[action]
+    what = f"{found[0].name}" if len(found) == 1 else f"{len(found)} files"
+    return f"{done} {what} to {pairs[0][1].name if action == 'rename' else pairs[0][1].parent}."
 
 
 # ── messaging ─────────────────────────────────────────────────────────────────

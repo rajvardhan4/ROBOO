@@ -78,6 +78,14 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         return f"Brightness {lv} percent kar di." if hi else f"Brightness set to {lv} percent."
     if name == "power" and args.get("action") == "lock":
         return "PC lock kar diya." if hi else "Locked."
+    if name == "manage_files" and args.get("action") != "undo" and hi:
+        m = re.match(r"(Moved to the Recycle Bin:|Moved|Copied|Renamed|Made the folder) ?(.*)", out)
+        if not m:
+            return None                       # a question or a problem: the AI should say it
+        what = str(args.get("path", "")).replace("\\", "/").rsplit("/", 1)[-1] if "*" not in str(args.get("path")) else "Files"
+        return {"Moved to the Recycle Bin:": f"{what} Recycle Bin mein daal di.", "Moved": f"{what} move kar di.",
+                "Copied": f"{what} copy kar di.", "Renamed": f"Naam {args.get('to')} kar diya.",
+                "Made the folder": f"{what} folder bana diya."}[m.group(1)]
     if name == "click":
         m = re.match(r"Clicked [\w ]+? '(.+?)' in ", out)
         what = m.group(1)[:50] if m else ""

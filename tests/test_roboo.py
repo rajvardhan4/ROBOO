@@ -95,6 +95,70 @@ class Tools(unittest.TestCase):
         self.assertIn("declined", tools.execute("open_path", {"path": "downloads/setup.exe"}))
         self.startfile.assert_not_called()
 
+    def _files(self):
+        from core import files
+        files._done.clear()
+        # The test folder is under AppData, which is off limits; lift only that rule.
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("LOCALAPPDATA", None)
+        d = self.home / "downloads"
+        import shutil
+        for n in ("downloads", "documents"):
+            shutil.rmtree(self.home / n, ignore_errors=True)
+            (self.home / n).mkdir()
+        for n in ("Report Final.pdf", "a.txt", "b.txt", "bill jan.pdf", "bill feb.pdf"):
+            (d / n).write_text(n)
+        return d, self.home / "documents", lambda **k: tools.execute("manage_files", k)
+
+    def test_move_rename_copy_undo(self):
+        d, docs, run = self._files()
+        self.assertIn("Moved", run(action="move", path="downloads/report", to="documents/Work"))
+        self.assertEqual((docs / "Work/Report Final.pdf").read_text(), "Report Final.pdf")
+        self.assertIn("Undone", run(action="undo"))
+        self.assertTrue((d / "Report Final.pdf").exists())
+        self.assertIn("Renamed", run(action="rename", path="downloads/report", to="salary"))
+        self.assertTrue((d / "salary.pdf").exists())
+        self.assertIn("Copied", run(action="copy", path="downloads/a.txt", to="documents"))
+        self.assertTrue((d / "a.txt").exists() and (docs / "a.txt").exists())
+        self.assertEqual(self.asked, [])
+
+    def test_never_overwrites(self):
+        d, docs, run = self._files()
+        (docs / "a.txt").write_text("OLD")
+        self.assertIn("Moved", run(action="move", path="downloads/a.txt", to="documents"))
+        self.assertEqual(((docs / "a.txt").read_text(), (docs / "a (2).txt").read_text()), ("OLD", "a.txt"))
+        self.assertIn("already exists", run(action="rename", path="downloads/b.txt", to="bill jan.pdf"))
+
+    def test_unclear_name_changes_nothing(self):
+        d, _, run = self._files()
+        self.assertIn("several match", run(action="delete", path="downloads/bill"))
+        self.assertEqual((self.asked, len(list(d.iterdir()))), ([], 5))
+
+    def test_risky_file_changes_ask(self):
+        d, _, run = self._files()
+        with mock.patch.object(tools.files, "recycle") as bin_:
+            self.assertIn("declined", run(action="delete", path="downloads/a.txt"))
+            self.assertIn("declined", run(action="move", path="downloads/*.txt", to="documents"))
+            self.assertIn("declined", run(action="rename", path="downloads/a.txt", to="a.bat"))
+            self.assertIn("declined", run(action="move", path="downloads/a.txt", to=str(ROOT / "elsewhere")))
+            bin_.assert_not_called()
+        self.assertEqual(self.asked, ["DELETE", "MOVE", "RENAME", "MOVE"])
+        self.assertEqual(len(list(d.iterdir())), 5)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_system_and_main_folders_are_off_limits(self):
+        self._files()
+        self.answer = True
+        with mock.patch.object(tools.files, "recycle") as bin_, mock.patch.object(tools.files, "move") as mv:
+            for p in ("C:/Windows/System32", "C:/Program Files", "C:/", "downloads", str(Path.home()),
+                      str(config.CONFIG_FILE)):
+                for k in ({"action": "delete"}, {"action": "move", "to": "documents"}):
+                    self.assertTrue(fast.failed(tools.execute("manage_files", {"path": p, **k})), (p, k))
+            bin_.assert_not_called()
+            mv.assert_not_called()
+
     def _keys(self, app, call):
         w = tools.winutil
         with mock.patch.object(w, "target", lambda: 1), mock.patch.object(w, "title", lambda h: "T"), \
