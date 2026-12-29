@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core import secret
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 
 def base_dir() -> Path:
@@ -41,6 +41,7 @@ DEFAULTS: dict = {
     "theme": "cyan",
     "voice_enabled": True,     # speak replies aloud
     "auto_listen": False,      # keep the mic open between turns
+    "dock": "bottom-right",    # where the small window sits (dock.SPOTS, or "x,y")
     "mode": "fast",            # low | medium | fast | superfast  (see providers.MODES)
 }
 

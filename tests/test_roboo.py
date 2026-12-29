@@ -17,7 +17,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import fast, hindi, history, providers, reminders, screen, tools  # noqa: E402
+from core import dock, fast, hindi, history, providers, reminders, screen, tools  # noqa: E402
 
 CFG = {"nickname": "Nova", "language": "hi-IN"}
 KEY = "sk-test-1234567890abcdef"
@@ -199,6 +199,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(w, "process", lambda h: app), mock.patch.object(w, "focus", lambda h: True), \
                 mock.patch.object(w, "is_at", lambda *a: not covered), \
                 mock.patch.object(tools.screen, "items", lambda h: items), \
+                mock.patch.object(tools, "_outcome", lambda *_: ""), \
                 mock.patch.object(tools, "_window_picture", lambda h: ("img", (100, 50), 2.0)), \
                 mock.patch.object(tools.ctx, "vision", vision), mock.patch("pyautogui.click") as c:
             out = tools.execute("click", {"target": target, **k})
@@ -280,6 +281,25 @@ class Launch(unittest.TestCase):
         problem, focused = self._settle([1, 3], "notepad")
         self.assertTrue(fast.failed(problem))
         self.assertEqual(focused, [])
+
+
+class SmallWindow(unittest.TestCase):
+    def test_places_stay_on_the_screen(self):
+        area, size = (0, 0, 1920, 1020), (330, 72)
+        self.assertEqual(dock.spot_xy("top-left", area, size, 14), (14, 14))
+        self.assertEqual(dock.spot_xy("center", area, size, 14), (795, 474))
+        self.assertEqual(dock.spot_xy("bottom-right", area, size, 14), (1576, 934))
+        self.assertEqual(dock.spot_xy("5000,-90", area, size, 14), (1590, 0))    # saved on a bigger screen
+
+    def test_place_commands(self):
+        for text, want in {"abhi tum top left mein chale jao": "top-left", "center mein aa jao": "center",
+                           "Nova neeche right corner mein jao": "bottom-right", "tum upar chale jao": "top",
+                           "right side ho jao": "right", "move to the top right": "top-right", "bade ho jao": "full",
+                           "chhote ho jao": "mini", "neeche jao": None, "left wala button dabao": None,
+                           "file ko top folder mein move karo": None, "chrome top left mein le jao": None}.items():
+            self.assertEqual(fast.place_command(text, "Nova"), want, text)
+        self.assertEqual(fast.instant("neeche jao", CFG), ("scroll", {"direction": "down"}))
+        self.assertEqual(fast.instant("top left mein chale jao", CFG), ("move_yourself", {"to": "top-left"}))
 
 
 class Commands(unittest.TestCase):
@@ -463,6 +483,50 @@ class Turns(unittest.TestCase):
             submit.assert_not_called()
             self.a._on_heard("Nova volume 50", False)
             submit.assert_called_once_with("volume 50", source="voice")
+
+    def test_conversation_goes_on_without_the_name(self):
+        with mock.patch.object(self.a, "submit") as submit:
+            self.a._on_heard("Nova volume 50", False)
+            self.a._on_heard("ab thoda kam karo", False)
+            self.a._on_heard("Nova aur kam", False)
+            self.assertEqual([(c.args[0], c.kwargs["source"]) for c in submit.call_args_list],
+                             [("volume 50", "voice"), ("ab thoda kam karo", "open"), ("aur kam", "voice")])
+            self.a._on_heard("so jao", False)                  # ends it
+            self.a._on_heard("computer band karo", False)
+            self.assertEqual(submit.call_count, 3)
+            self.a._talk(True)
+            self.a._talk_until = time.time() - 1                # nobody spoke for a while
+            self.a._on_heard("computer band karo", False)
+            self.assertEqual(submit.call_count, 3)
+
+    def test_overheard_talk_is_dropped_silently(self):
+        class Skips(providers.Session):
+            def turns(self): return 0
+            def run(inner, text, execute, emit, max_steps=8, quick=None, on_text=None):
+                self.assertIn("heard without your name", text)
+                for part in ("SK", "IP"):
+                    on_text(part)
+                return "SKIP"
+
+        history.clear()
+        with mock.patch.object(providers, "make_session", lambda c, s, t: Skips(c, s, t)):
+            self.a.submit("tere bina jiya jaye na", source="open")
+            for _ in range(60):
+                if any(e["type"] == "skip" for e in self.events):
+                    break
+                time.sleep(.05)
+        self.assertFalse([e for e in self.events if e["type"] in ("stream", "speak")
+                          or (e["type"] == "chat" and e["role"] == "assistant")])
+        self.assertEqual(history.load(), [])
+
+    def test_mic_opens_between_sentences_of_a_working_turn(self):
+        turn = self.a._turn = self.main.Turn()
+        turn.speech, self.a.busy = self.main.Speech(self.a), True
+        turn.speech.count, self.a.listener.paused = 2, True
+        self.a.speech_gap(turn.speech.id, 1)                    # another sentence is on its way
+        self.assertTrue(self.a.listener.paused)
+        self.a.speech_gap(turn.speech.id, 2)
+        self.assertFalse(self.a.listener.paused)
 
     def test_reply_is_spoken_while_it_is_written(self):
         config.save({"voice_enabled": True})

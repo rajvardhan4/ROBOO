@@ -19,7 +19,7 @@ if IS_WIN:
     _u.WindowFromPoint.argtypes, _u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
     _u.GetAncestor.argtypes, _u.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
     _u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-    for _f in (_u.IsWindowVisible, _u.IsIconic, _u.SetForegroundWindow, _u.BringWindowToTop,
+    for _f in (_u.IsWindow, _u.IsWindowVisible, _u.IsIconic, _u.SetForegroundWindow, _u.BringWindowToTop,
                _u.GetWindowTextLengthW):
         _f.argtypes = [wintypes.HWND]
     _u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -150,19 +150,18 @@ def show_own() -> None:
 
 
 class own_hidden:
-    """Step out of the way (ROBOO covers the screen) and come back afterwards."""
+    """Leave ROBOO's own window out of screen pictures; the user keeps seeing it."""
 
     def __enter__(self):
         self.h = own_window() if IS_WIN else None
-        if self.h and is_ours(foreground()):
-            _u.ShowWindow(self.h, 6)
-            time.sleep(0.5)
-        else:
-            self.h = None
+        if self.h:
+            _u.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+            _u.SetWindowDisplayAffinity(self.h, 0x11)        # WDA_EXCLUDEFROMCAPTURE
+            time.sleep(0.08)
 
     def __exit__(self, *_):
         if self.h:
-            _u.ShowWindow(self.h, 9)
+            _u.SetWindowDisplayAffinity(self.h, 0)
 
 
 def default_browser() -> str:

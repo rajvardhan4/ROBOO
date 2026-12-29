@@ -86,7 +86,11 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         return {"Moved to the Recycle Bin:": f"{what} Recycle Bin mein daal di.", "Moved": f"{what} move kar di.",
                 "Copied": f"{what} copy kar di.", "Renamed": f"Naam {args.get('to')} kar diya.",
                 "Made the folder": f"{what} folder bana diya."}[m.group(1)]
+    if name == "move_yourself":
+        return "Ho gaya." if hi else "Done."
     if name == "click":
+        if "Nothing visible changed" in out:
+            return None                       # not finished: the AI should look again
         m = re.match(r"Clicked [\w ]+? '(.+?)' in ", out)
         what = m.group(1)[:50] if m else ""
         return f"{what} daba diya." if hi else f"Clicked {what}."
@@ -116,6 +120,44 @@ _STOP = re.compile(r"(stop|cancel|stop it|ruko|ruk jao|rok do|bas|bas karo|chup|
 
 def stop_command(text: str, nick: str = "") -> bool:
     return bool(_STOP.fullmatch(_clean(text, nick)))
+
+
+_SLEEP = re.compile(r"(?:bas|so jao|chup|chup ho jao|chup raho|ab mat suno|mat suno|sunna band karo|"
+                    r"stop listening|go to sleep|bas karo)")
+
+
+def sleep_command(text: str, nick: str = "") -> bool:
+    """The user ends the conversation: from now on the name is needed again."""
+    return bool(_SLEEP.fullmatch(_clean(text, nick)))
+
+
+_X = {"left": "left", "baayein": "left", "bayen": "left", "baye": "left",
+      "right": "right", "daayein": "right", "dayen": "right", "daye": "right"}
+_Y = {"top": "top", "upar": "top", "uper": "top", "bottom": "bottom", "neeche": "bottom", "niche": "bottom"}
+_MID = {"center", "centre", "beech", "bich", "middle"}
+_GO = {"jao", "aao", "aajao", "ajao", "aajo", "ajo", "raho", "move", "go", "come", "baitho"}
+_YOU = {"tum", "tu", "aap", "khud", "yourself", "corner", "kone", "side", "mein", "me", "main"}
+_FILL = {"abhi", "ab", "chale", "chala", "aa", "ho", "to", "the", "screen", "ke", "ki", "ka", "ko", "par", "pe",
+         "taraf", "wale", "in", "at", "of", "and", "aur", "thoda"}
+
+
+def place_command(text: str, nick: str = "") -> str | None:
+    """'tum top left mein chale jao' -> 'top-left'; 'bade ho jao' -> 'full'."""
+    t = re.sub(r"[-,]", " ", _clean(text, nick))
+    if re.fullmatch(r"(?:(?:ab|abhi|tum|aap) )*(?:bade|bada|badi|full screen|fullscreen|full) ho ja(?:o|iye)", t):
+        return "full"
+    if re.fullmatch(r"(?:(?:ab|abhi|tum|aap) )*(?:chhote|chhota|chote|chota|choti|mini|small) ho ja(?:o|iye)", t):
+        return "mini"
+    words = t.split()
+    where = [w for w in words if w in _X or w in _Y or w in _MID]
+    rest = [w for w in words if w not in where]
+    if not where or not set(rest) & _GO or not set(rest) <= _GO | _YOU | _FILL:
+        return None
+    x = next((_X[w] for w in where if w in _X), "")
+    y = next((_Y[w] for w in where if w in _Y), "")
+    if y and not x and not set(rest) & _YOU and not set(where) & _MID:
+        return None                           # "neeche jao" scrolls the page
+    return "-".join(p for p in (y, x) if p) or "center"
 
 
 def mode_command(text: str) -> str | None:
@@ -160,6 +202,9 @@ def _clean(text: str, nick: str) -> str:
 def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
     """Return (tool, args) for a clear everyday command, else None."""
     t = _clean(text, cfg.get("nickname", ""))
+    place = place_command(text, cfg.get("nickname", ""))
+    if place:
+        return "move_yourself", {"to": place}
     if not t or len(t.split()) > 7 or _NOT_A_COMMAND.search(t):
         return None
 

@@ -41,6 +41,8 @@ class ToolContext:
     emit: Callable[[str, dict], None] = staticmethod(lambda *_: None)
     confirm: Callable[[str, str], bool] = staticmethod(lambda *_: False)
     vision: Callable[[str, str], str] | None = None
+    clear: Callable[[int, int], None] = staticmethod(lambda *_: None)   # move the pill off a point
+    arrange: Callable[[str], str] = staticmethod(lambda *_: "Not available.")
     private = False       # the AI has read a file or the screen in this conversation
 
 
@@ -597,6 +599,41 @@ def screen_items(filter: str = "") -> str:
                                                  "No named items. Use click with a description instead.")
 
 
+def _view(hwnd) -> tuple:
+    return winutil.foreground(), winutil.title(hwnd), {i.name for i in screen.items(hwnd)}
+
+
+def _report(was: str, title: str, new: set) -> str:
+    shown = f" New on screen: {', '.join(sorted(n[:50] for n in new)[:12])}." if new else ""
+    if title != was:
+        return f"Something new opened. The window in front is now: {title}.{shown}"
+    return (f"Something changed, but the window is still '{title}': the item may only be selected, or a menu "
+            f"opened. If the goal was to OPEN it, it is not open yet - try kind=double.{shown}")
+
+
+def _outcome(hwnd, before: tuple, limit: float = 2.0) -> str:
+    """What a click led to: the AI must not have to guess whether it worked."""
+    end = time.time() + limit
+    while time.time() < end:
+        time.sleep(0.2)
+        front = winutil.foreground()
+        try:
+            now = _view(hwnd)
+        except Exception:                        # the window closed or is being rebuilt
+            now = (front, "", set())
+        if now[:2] != before[:2] or len(now[2] ^ before[2]) > 2:
+            time.sleep(0.25)                     # let the new page fill in
+            if front != hwnd:
+                return _report(before[1], winutil.title(front), set())
+            try:
+                now = _view(hwnd)
+            except Exception:
+                pass
+            return _report(before[1], now[1], now[2] - before[2])
+    return ("Nothing visible changed after the click. Do not ask the user about it: look with screen_items or "
+            "look_at_screen now, and try another way.")
+
+
 def _seen(hwnd, what: str) -> screen.Item | None:
     """Find something by its look: the AI gets a picture of just this window."""
     if not ctx.vision:
@@ -646,12 +683,14 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
             if not again:
                 return f"Target not found: '{it.name}' is gone."
             it = min(again, key=lambda i: abs(i.box[0] - it.box[0]) + abs(i.box[1] - it.box[1]))
+    ctx.clear(*it.middle)
+    before = _view(hwnd)
     if not winutil.is_at(hwnd, *it.middle):
         return f"Could not click '{it.name}': another window covers it."
     pyautogui.click(*it.middle, clicks=2 if kind == "double" else 1, interval=0.06,
                     button="right" if kind == "right" else "left")
     more = f" ({len(found)} matches; nth picks another)" if len(found) > 1 else ""
-    return f"Clicked {it.role} '{it.name}' in {title}.{more}"
+    return f"Clicked {it.role} '{it.name}' in {title}.{more} {_outcome(hwnd, before)}"
 
 
 @tool("scroll", "Scroll the window the user is working in.",
@@ -666,6 +705,7 @@ def scroll(direction: str, pages: float = 1) -> str:
         pyautogui.hotkey("ctrl", "home" if direction == "top" else "end")
     else:
         l, t, r, b = winutil.box(hwnd)
+        ctx.clear((l + r) // 2, (t + b) // 2)
         pyautogui.moveTo((l + r) // 2, (t + b) // 2)
         for _ in range(max(1, min(10, round(float(pages))))):
             pyautogui.scroll(-600 if direction == "down" else 600)
@@ -696,6 +736,14 @@ def window(action: str, name: str = "") -> str:
     return f"{title} is now in front." if ok else f"Could not bring {title} to the front."
 
 
+@tool("move_yourself", "Move YOUR OWN small window (the pill that stays on top) to a place on the screen, "
+      "or change your size: full = the big HUD, mini = the pill.",
+      {"to": {"type": "string", "enum": ["top-left", "top", "top-right", "left", "center", "right",
+                                         "bottom-left", "bottom", "bottom-right", "full", "mini"]}}, ["to"])
+def move_yourself(to: str) -> str:
+    return ctx.arrange(to)
+
+
 def _window_picture(hwnd) -> tuple[str, tuple[int, int], float]:
     """(JPEG in base64, its top left corner on screen, screen pixels per picture pixel)."""
     import mss
@@ -703,7 +751,7 @@ def _window_picture(hwnd) -> tuple[str, tuple[int, int], float]:
     winutil.focus(hwnd)
     l, t, r, b = winutil.box(hwnd)
     l, t = max(l, 0), max(t, 0)
-    with mss.MSS() as sct:
+    with winutil.own_hidden(), mss.MSS() as sct:
         shot = sct.grab({"left": l, "top": t, "width": max(1, r - l), "height": max(1, b - t)})
     img = Image.frombytes("RGB", shot.size, shot.rgb)
     scale = max(1.0, max(img.size) / 1400)

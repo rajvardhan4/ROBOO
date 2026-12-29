@@ -46,10 +46,20 @@ and "speak replies".
   the bar at the bottom shows which one
 - **Enter**: send a typed command
 - **Esc** or the red **STOP** button: stop speaking, thinking or working
-- Settings → **Always listening** keeps the mic open; it then acts only when a sentence starts with its
-  name ("Nova, chrome kholo")
+- Settings → **Always listening** keeps the mic open; say its name to begin ("Nova, chrome kholo"),
+  then go on without it
 
-## Skills (28)
+## The small window
+
+While ROBOO works on your screen it shrinks to a small pill that stays above every other window and never
+takes the keyboard. Say "top left mein chale jao", "center mein aa jao" or "bade ho jao", or drag it.
+It steps aside by itself when it has to click something underneath.
+
+With ALWAYS LISTENING on, call it by name once; after that the conversation stays open (3 minutes after the
+last request) and you can go on without the name. "So jao" ends it. What it overhears in that time (a song,
+other people) goes to Google for recognition and to your AI, which is told to ignore what is not meant for it.
+
+## Skills (29)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
@@ -101,11 +111,12 @@ The chat, memory and reminders are plain files in `data/`. **RESET** deletes the
 ```
 main.py              pywebview window + JS bridge (Api) + Assistant (turn loop)
 core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessions + tool loop
-core/tools.py        the 28 skills, each a function + JSON schema
+core/tools.py        the 29 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
 core/screen.py       finds buttons and links by name (Windows UI Automation)
+core/pill.py         the small window: cartoon face, voice bars, permission card;  core/dock.py  where it sits
 core/files.py        move, copy, rename, Recycle Bin, undo
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
 core/winutil.py      windows, focus, folders;  core/reminders.py, core/history.py

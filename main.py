@@ -51,7 +51,7 @@ os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 import psutil
 import webview
 
-from core import (config, fast, hindi, history, memory, providers, reminders, tools, voice,
+from core import (config, dock, fast, hindi, history, memory, providers, reminders, tools, voice,
                   winutil)
 from core.config import RES_DIR
 
@@ -103,6 +103,18 @@ opens something new, look with screen_items before the next click. Never fill in
 name is enough; if it answers that several match, ask {user} which one.
 - Never ask "shall I?" yourself: call the tool. For anything risky ROBOO itself shows the user a \
 permission box before it happens.
+- The job is done when the RESULT is there, not when a button was pressed. click tells you whether the \
+screen changed and what is in front now. If the goal is not reached yet (the right sheet, page or video is \
+not open), go on: screen_items without a filter, double click, scroll, another way there. Never say \
+"it should be open now" - check, then say what really happened. Only after two different ways have failed, \
+say what you see instead and stop; do not hand the work back with a question after one look.
+- Follow-ups belong to what you were just doing: "usmein", "uske andar", "ab", "wahi" mean the window in \
+front now. Carry on there; do not start over.
+- While you work you are a small window that stays on top. "Top left mein chale jao", "bade ho jao" are \
+about that window: move_yourself.
+- A message marked (heard without your name) came from the open microphone during a conversation. Usually it \
+is {user} going on: do it. If it is clearly not meant for you - song lyrics, a video, talk with someone \
+else - answer with the single word SKIP and call no tool.
 - If you cannot do something with your tools, say so plainly in one sentence - never pretend.
 - If a step fails, read the error, try one sensible alternative, then report honestly.
 - To search the web in a browser, open_url the results page (https://www.google.com/search?q=...); \
@@ -174,10 +186,22 @@ class Turn:
         self.tools: list[tuple[str, dict, str]] = []
         self.reply = ""
         self.speech: Speech | None = None
+        self.voice = self.open = False         # spoken; spoken without the name
+        self.held = ""                         # start of an open reply: it may turn out to be SKIP
 
     def feed(self, text: str) -> None:
-        if self.speech and not self.cancelled.is_set():
-            self.speech.feed(text)
+        if not self.speech or self.cancelled.is_set():
+            return
+        if self.open and not self.speech.shown:
+            self.held += text
+            if "SKIP".startswith(self.held.strip(" .\n")):
+                return
+            text = self.held
+        self.speech.feed(text)
+
+    @property
+    def skipped(self) -> bool:
+        return self.open and self.reply.strip(" .") == "SKIP"
 
 
 class Assistant:
@@ -194,6 +218,11 @@ class Assistant:
         self._jobs: queue.Queue = queue.Queue()
         self._confirms: dict[str, tuple[threading.Event, list, str]] = {}
         self.busy = False
+        self.dock: dock.Dock | None = None
+        self._talk_until = 0.0                     # until then the name is not needed
+        self._talk_timer: threading.Timer | None = None
+        tools.ctx.clear = lambda x, y: self.dock and self.dock.clear(x, y)
+        tools.ctx.arrange = self.arrange
         tools.ctx.emit = self.emit
         tools.ctx.confirm = self.confirm
         tools.ctx.speak = self.say
@@ -208,6 +237,43 @@ class Assistant:
 
     def state(self, s: str) -> None:
         self.emit("state", {"state": s})
+
+    # -- the small window ----------------------------------------------------
+    def arrange(self, to: str) -> str:
+        if not self.dock:
+            return "Not available."
+        if to == "full":
+            self.dock.expand()
+        elif to == "mini":
+            self.dock.shrink()
+        elif to in dock.SPOTS:
+            self.dock.move(to)
+            self.cfg = config.save({"dock": to})
+        else:
+            return "Bad arguments: unknown place."
+        return "Done."
+
+    def pill_prefs(self) -> None:
+        if self.dock:
+            self.dock.pill.nick = self.cfg.get("nickname") or "Roboo"
+            self.dock.pill.auto = bool(self.cfg.get("auto_listen"))
+
+    # -- conversation --------------------------------------------------------
+    TALK = 180                                   # seconds of silence that end a conversation
+
+    def _talk(self, on: bool) -> None:
+        """Called by name once, ROBOO keeps listening without it for a while."""
+        if self._talk_timer:
+            self._talk_timer.cancel()
+        self._talk_until = time.time() + self.TALK if on else 0.0
+        if on:
+            self._talk_timer = threading.Timer(self.TALK, lambda: self._talking() or self.emit("talk", {"open": False}))
+            self._talk_timer.daemon = True
+            self._talk_timer.start()
+        self.emit("talk", {"open": on})
+
+    def _talking(self) -> bool:
+        return time.time() < self._talk_until or bool(self.busy and self._turn and self._turn.voice)
 
     def _catalog_models(self) -> list[str]:
         if self._catalog is None:
@@ -293,7 +359,10 @@ class Assistant:
             md = providers.mode(self.cfg)
             # Ending the turn right after the first action is only safe for one-step
             # requests - "notepad kholo aur hello likho" must reach the typing step.
-            quick = (lambda n, a, o: fast.quick_reply(self.cfg, n, a, o)) \
+            # A click made for another goal ("profile wali sheet kholo") is not the end either.
+            pressing = re.search(r"\b(click|dabao|daba|press|tap)\b", hindi.romanise(text).lower())
+            quick = (lambda n, a, o: None if n == "click" and not pressing
+                     else fast.quick_reply(self.cfg, n, a, o)) \
                 if md["quick"] and fast.single_step(text) else None
             try:
                 return session.run(text, lambda n, a: self._run_tool(turn, n, a), self.emit,
@@ -359,6 +428,8 @@ class Assistant:
         if name == "click" and "not found" in out:
             turn.tools = []                      # nothing happened: the AI can work out what is meant
             return None
+        if name == "click" and "Nothing visible changed" in out:
+            return "Click kar diya, par screen par kuch badla nahi."
         return fast.quick_reply(self.cfg, name, args, out) or out
 
     def _local_command(self, turn: Turn, text: str) -> str | None:
@@ -400,6 +471,7 @@ class Assistant:
         self._catalog = None
         self.listener.language = self.cfg.get("language", "en-IN")
         self.listener.auto = bool(self.cfg.get("auto_listen"))
+        self.pill_prefs()
         self._warmed = 0.0
         self.warm()
 
@@ -411,7 +483,10 @@ class Assistant:
         cid, code = uuid.uuid4().hex[:8], str(random.randint(21, 99))
         ev, box = threading.Event(), [False]
         self._confirms[cid] = (ev, box, code)
-        winutil.show_own()               # the question must not open behind another window
+        if self.dock:
+            self.dock.ask((title, detail, code if self.listener.ok else ""))
+        if not (self.dock and self.dock.mini):
+            winutil.show_own()           # the question must not open behind another window
         self.emit("confirm", {"id": cid, "title": title, "detail": detail,
                               "code": code if self.listener.ok else ""})
         ask = f"{title.capitalize()} karun? Screen ka number bolo, ya nahi."
@@ -432,6 +507,8 @@ class Assistant:
         self.listener.disarm()
         self._confirms.pop(cid, None)
         self.emit("confirm_close", {"id": cid})
+        if self.dock and not self._confirms:
+            self.dock.ask(None)
         self.state("PROCESSING" if self.busy else "IDLE")
         return box[0]
 
@@ -463,15 +540,27 @@ class Assistant:
     def _on_heard(self, text: str, pressed: bool) -> None:
         if self._confirms:
             return self._spoken_answer(text)
+        source, nick = "voice", self.cfg.get("nickname") or "Roboo"
+        if not self.busy and self._talking() and fast.sleep_command(text, nick):
+            self._talk(False)
+            return self._on_mic_state("LISTENING" if self.listener.auto else "IDLE")
         if not pressed:
             # The mic was open on its own: only act when called by name, so the TV
-            # or another person in the room cannot give orders.
-            text = hindi.strip_wake(text, self.cfg.get("nickname") or "Roboo")
-            if text is None:
+            # or another person in the room cannot give orders. After that the
+            # conversation is open, and the AI drops what is clearly not for it.
+            named = hindi.strip_wake(text, nick)
+            if named is None and not self._talking():
                 return self._on_mic_state("LISTENING")
-            if not text:                         # just the name: listen for the request
+            if named == "":                      # just the name: listen for the request
+                self._talk(True)
                 return self.listener.arm()
-        self.submit(text, source="voice")
+            if named is None:
+                source = "open"
+            else:
+                text = named
+        if source == "voice":
+            self._talk(True)
+        self.submit(text, source=source)
 
     def remind(self, message: str, late: bool) -> None:
         self.emit("reminder", {"message": message})
@@ -495,6 +584,8 @@ class Assistant:
         if text and self.busy and fast.stop_command(text, self.cfg.get("nickname", "")):
             self.stop()
         elif text:
+            if self.busy:                        # heard while working: it is next
+                self.emit("notice", {"title": "NEXT", "message": text})
             self._jobs.put((text, source))
 
     def _worker(self):
@@ -502,8 +593,10 @@ class Assistant:
             text, source = self._jobs.get()
             turn = self._turn = Turn()
             speech = turn.speech = Speech(self)
+            turn.voice, turn.open = source in ("voice", "open"), source == "open"
             self.busy = True
-            self.emit("chat", {"role": "user", "text": text, "source": source})
+            self.emit("chat", {"role": "user", "text": text,
+                               "source": "voice" if turn.voice else source})
             self.state("THINKING")
             # In its own thread: STOP can then drop a turn that is stuck waiting for
             # the AI's servers, and the next request does not have to wait for it.
@@ -511,6 +604,14 @@ class Assistant:
                              name="turn").start()
             turn.done.wait()
             self.busy = False
+            if self.dock:
+                self.dock.back()
+            if turn.skipped:                     # overheard, not a request
+                self.emit("skip")
+                self.speech_over()
+                continue
+            if turn.voice:
+                self._talk(True)
             if turn.cancelled.is_set():
                 self.session = None              # its history ends mid-step
                 self.emit("speak_stop", {"id": speech.id})
@@ -527,6 +628,12 @@ class Assistant:
             else:
                 self.speech_over()
 
+    def speech_gap(self, sid: str, spoken: int) -> None:
+        """Everything said so far has been heard, and the work goes on: listen meanwhile."""
+        speech = self._turn.speech if self._turn else None
+        if self.busy and not self._confirms and speech and speech.id == sid and speech.count == spoken:
+            self.listener.paused = False
+
     def speech_over(self) -> None:
         self.listener.paused = False
         if not self.busy:
@@ -540,7 +647,7 @@ class Assistant:
                     or "Pehle setup complete karo - API key aur nickname daalo."
             if not reply:
                 stamp = time.strftime("%A %d %B %Y, %I:%M %p")
-                reply = self._ask(turn, f"[{stamp}] {text}") or "Done."
+                reply = self._ask(turn, f"[{stamp}] {'(heard without your name) ' if turn.open else ''}{text}") or "Done."
         except Cancelled:
             return
         except providers.ProviderError as e:
@@ -561,6 +668,8 @@ class Assistant:
         self.emit("task", {"id": tid, "name": name, "status": "running", "detail": brief})
         self.state("PROCESSING")
         t0 = time.time()
+        if self.dock and name in ON_SCREEN:
+            self.dock.shrink()                   # out of the way, still in sight
         out = tools.execute(name, args)
         turn.tools.append((name, args, out))
         ok = not fast.failed(out)
@@ -570,6 +679,11 @@ class Assistant:
                            "detail": out[:160], "ms": int((time.time() - t0) * 1000)})
         self.state("THINKING")
         return out
+
+
+# Work the user wants to watch, or that ROBOO's full window would cover.
+ON_SCREEN = {"open_app", "open_url", "play_youtube", "type_text", "press_keys", "screen_items", "click", "scroll",
+             "window", "look_at_screen", "open_path", "send_whatsapp"}
 
 
 class Api:
@@ -588,6 +702,11 @@ class Api:
 
     # -- python -> page ------------------------------------------------------
     def push(self, event: dict) -> None:
+        d = self._assistant.dock if hasattr(self, "_assistant") else None
+        if d:
+            d.see(event)
+            if d.mini and event["type"] == "mic":
+                return                           # ten a second, and nobody sees the page
         with self._lock:
             if self._closed:
                 return
@@ -610,15 +729,56 @@ class Api:
             self.push(ev)
         a = self._assistant
         a.reset()
+        again = self._started
         if not self._started:
             self._started = True
-            for job in (lambda: reminders.run(a.remind), self._check_update, tools.warm_up,
+            for job in (lambda: winutil.IS_WIN and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up,
                         lambda: winutil.IS_WIN and winutil.hotkey(
                             self._hotkey, lambda n: self.push({"type": "hotkey_name", "name": n}))):
                 threading.Thread(target=job, daemon=True).start()
         if not a.listener.ok:
             threading.Thread(target=self._start_mic, daemon=True).start()
-        return self.get_state()
+        return {**self.get_state(), "again": again, "mini": bool(a.dock and a.dock.mini)}
+
+    def _start_dock(self):
+        a, cfg = self._assistant, config.load()
+        d = dock.Dock(APP_NAME, lambda mini: self.push({"type": "dock", "mini": mini}), self._pill,
+                      lambda spot: config.save({"dock": spot}), cfg["dock"])
+        a.dock = d
+        a.pill_prefs()
+        self._watch_page()
+        d.watch()
+
+    def _pill(self, what: str) -> None:
+        """A button on the small window."""
+        a = self._assistant
+        if what == "full":
+            a.dock.expand()
+        elif what in ("yes", "no"):
+            for cid in list(a._confirms):
+                a.confirm_reply(cid, what == "yes")
+        else:                                    # the page also has to stop its voice
+            self.push({"type": "hotkey" if what == "mic" else "stop"})
+
+    def _watch_page(self):
+        """Load the page again if Edge's page process dies (low memory, driver reset)."""
+        try:
+            from System import Action
+            form = self._window.native
+
+            def failed(core, args):
+                print(f"[UI] page process failed: {args.ProcessFailedKind}", flush=True)
+                if "Render" in str(args.ProcessFailedKind):
+                    with self._lock:
+                        self._ready = False
+                    core.Reload()
+
+            def hook():
+                form.browser.webview.CoreWebView2.ProcessFailed += failed
+            self._on_page_failed = failed        # .NET keeps no reference of its own
+            form.Invoke(Action(hook))
+        except Exception as e:
+            print(f"[UI] cannot watch the page: {e}", flush=True)
 
     def _hotkey(self):
         import winsound
@@ -719,6 +879,12 @@ class Api:
     def speech_done(self):
         self._assistant.speech_over()
 
+    def speech_gap(self, sid, spoken):
+        self._assistant.speech_gap(sid, int(spoken))
+
+    def dock_to(self, to):
+        self._assistant.arrange(to)
+
     def question_spoken(self):
         self._assistant._confirm_ear = True
 
@@ -804,7 +970,7 @@ def main():
     # display-scaling maths. The restore size below is used when un-maximised.
     window = webview.create_window(
         APP_NAME, url=str(RES_DIR / "web" / "index.html"), js_api=api,
-        width=1280, height=760, min_size=(1100, 660), frameless=True,
+        width=1280, height=760, min_size=(200, 60), frameless=True,
         easy_drag=False, background_color="#01060a",
     )
     api._window = window

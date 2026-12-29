@@ -497,6 +497,7 @@ const HUD = (() => {
   // ── main loop ──────────────────────────────────────────────────────
   const targets = [];   // [canvas, fn] pairs registered by app.js
   function loop(t) {
+    if (S.paused) { lastT = t; return requestAnimationFrame(loop); }     // not on screen
     const dt = Math.min(.05, (t - lastT) / 1000); lastT = t;
     const want = Math.max(S.amp, S.mic * .8);
     energy += (want - energy) * (want > energy ? .35 : .08);

@@ -521,16 +521,16 @@ class OpenAISession(Session):
 # list (the first one this key can use wins), and SUPER FAST on Claude uses the
 # newest Haiku, because the big models answer no faster at low effort.
 MODES: dict[str, dict] = {
-    "low": {"label": "LOW", "think": "high", "effort": "high", "steps": 16, "quick": False,
+    "low": {"label": "LOW", "think": "high", "effort": "high", "steps": 30, "quick": False,
             "gemini": ["gemini-3.1-pro-preview", "gemini-pro-latest", "gemini-3.7-flash",
                        "gemini-3.6-flash", "gemini-3-flash-preview"]},
-    "medium": {"label": "MEDIUM", "think": None, "effort": "medium", "steps": 14, "quick": False,
+    "medium": {"label": "MEDIUM", "think": None, "effort": "medium", "steps": 25, "quick": False,
                "gemini": ["gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.5-flash",
                           "gemini-flash-latest"]},
-    "fast": {"label": "FAST", "think": "low", "effort": "low", "steps": 14, "quick": True,
+    "fast": {"label": "FAST", "think": "low", "effort": "low", "steps": 25, "quick": True,
              "gemini": ["gemini-3-flash-preview", "gemini-3.5-flash-lite",
                         "gemini-flash-lite-latest"]},
-    "superfast": {"label": "SUPER FAST", "think": "minimal", "effort": "low", "steps": 14,
+    "superfast": {"label": "SUPER FAST", "think": "minimal", "effort": "low", "steps": 25,
                   "quick": True,
                   "gemini": ["gemini-3.5-flash-lite", "gemini-flash-lite-latest",
                              "gemini-3.1-flash-lite"]},

@@ -39,7 +39,7 @@ const MOCK = {
     const r = () => Math.random() * 100;
     return { cpu: 20 + Math.random() * 40, cores: Array.from({ length: 12 }, r), ram: 63, ram_used: 10.1, ram_total: 16, disk: 71, up: Math.random() * 90e3, down: Math.random() * 600e3, procs: 312, battery: 84, plugged: true, uptime: 49000 };
   },
-  async win_minimize() {}, async win_maximize() {}, async win_close() {},
+  async speech_gap() {}, async question_spoken() {}, async dock_to() {}, async win_minimize() {}, async win_maximize() {}, async win_close() {},
 };
 
 const NX = {
@@ -62,6 +62,9 @@ const NX = {
       case "confirm_close": if (this.confirmId === ev.id) $("confirm").classList.remove("show"); break;
       case "reminder": this.toast("REMINDER", ev.message); break;
       case "notice": this.toast(ev.title, ev.message); break;
+      case "dock": HUD.S.paused = ev.mini; break;      // the small window is drawn by Python
+      case "stop": this.stop(); break;
+      case "skip": $("chat").querySelector(".msg.user:last-of-type")?.classList.add("skipped"); break;
       case "hotkey_name": this.hotkey = ev.name; this.ticker(); $("micBtn").title = `Talk (Ctrl+Space here, ${ev.name} from any app)`; break;
       case "hotkey": if (!document.querySelector(".overlay.show")) this.micPress(); break;
       case "memory": if (this.st) { this.st.memory = ev.facts; this.renderMemory(); } break;
@@ -217,7 +220,11 @@ const NX = {
       return;
     }
     const part = u.parts[u.next];
-    if (!part) { this.playing = false; this.fakeSpeak = false; return; }   // still being written
+    if (!part) {                                       // still being written, or working
+      this.playing = false; this.fakeSpeak = false;
+      if (u.next) this.api.speech_gap(u.id, u.next);
+      return;
+    }
     u.busy = true;
     this.subtitle(part.text);
     const after = () => { if (this.utt !== u || u.done) return; if (part.ask) this.api.question_spoken(); u.busy = false; u.next++; this.playNext(); };
@@ -418,7 +425,8 @@ const NX = {
   async init() {
     HUD.start();
     this.clock(); setInterval(() => this.clock(), 1000);
-    const bootDone = this.boot();
+    const bootDone = window.pywebview?.api && sessionStorage.again ? 0 : this.boot();
+    sessionStorage.again = 1;
     this.api = await getApi();
     const st = await this.api.ui_ready();
     this.applyState(st);
@@ -431,6 +439,8 @@ const NX = {
     this.pollStats(); setInterval(() => this.pollStats(), 1000);
     this.glitchLoop();
     this.bindKeys();
+    HUD.S.paused = !!st.mini;
+    if (st.again) return;                              // the page was reloaded: no second greeting
     if (!st.configured) this.openSetup(false);
     else setTimeout(() => this.api.greet(), 900);
   },
