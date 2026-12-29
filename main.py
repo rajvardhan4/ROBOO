@@ -131,6 +131,8 @@ class Speech:
             self.buf = self.buf[m.end():]
 
     def _say(self, sentence: str) -> None:
+        if not self.shown.strip():
+            return                           # nothing written yet: no empty bubble
         self.a.emit("stream", {"text": re.sub(r"\s*\n\s*", " ", self.shown).strip()})
         spoken = voice.clean_for_speech(sentence)
         if not self.on or not re.search(r"\w", spoken):
@@ -475,8 +477,9 @@ class Assistant:
             history.add(text, turn.reply)
             if turn.reply not in re.sub(r"\s+", " ", speech.shown):
                 speech.feed("\n" + turn.reply)    # not streamed: an instant command or an error
+            spoken = speech.end()                # flushes the last words into the live message
             self.emit("chat", {"role": "assistant", "text": turn.reply})
-            if speech.end():
+            if spoken:
                 self.state("SPEAKING")           # the page reports back when it is done
             else:
                 self.speech_over()

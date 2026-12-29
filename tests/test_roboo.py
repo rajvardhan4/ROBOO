@@ -298,6 +298,15 @@ class Turns(unittest.TestCase):
         self.assertEqual(ran, [])
         self.assertNotIn("late", self.replies(2))
 
+    def test_reply_is_shown_once(self):
+        with mock.patch.object(tools, "execute", lambda n, a: "Volume set to 40%."):
+            self.a.submit("volume 40")
+            self.replies()
+            time.sleep(.2)
+        shown = [e["type"] for e in self.events if e["type"] in ("stream", "chat")]
+        # request, live text, final text - live text after the final one would show it twice
+        self.assertEqual((shown[0], shown[-1], shown.count("chat")), ("chat", "chat", 2))
+
     def test_open_mic_needs_the_name(self):
         with mock.patch.object(self.a, "submit") as submit:
             self.a._on_heard("computer band karo", False)
