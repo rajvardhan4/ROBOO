@@ -109,13 +109,14 @@ input, select { font-family: var(--font-b); }
   background: linear-gradient(90deg, transparent, rgba(var(--rgb), .8) 20%, transparent 21%, transparent 79%, rgba(var(--rgb), .8) 80%, transparent) bottom / 100% 2px no-repeat;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
-.emblem { position: relative; width: 44px; height: 44px; }
-.emblem img { width: 100%; height: 100%; display: block; filter: drop-shadow(0 0 6px rgba(var(--rgb), .7)); }
+.emblem { position: relative; width: 50px; height: 50px; }
+.emblem img { width: 100%; height: 100%; display: block; animation: logoGlow 4s ease-in-out infinite; }
+@keyframes logoGlow { 0%, 100% { filter: brightness(1.55) drop-shadow(0 0 4px rgba(255, 190, 90, .8)); } 50% { filter: brightness(1.85) drop-shadow(0 0 9px rgba(120, 190, 255, 1)); } }
 .emblem i {
   position: absolute; inset: -4px; border-radius: 50%; border: 1.5px dashed var(--c-dim);
   animation: spin 12s linear infinite;
 }
-.boot-logo { width: 130px; height: 130px; margin-bottom: 10px; filter: drop-shadow(0 0 22px rgba(var(--rgb), .7)); animation: logoIn 1.2s cubic-bezier(.2,.9,.2,1) both; }
+.boot-logo { width: 170px; height: 170px; margin-bottom: 10px; filter: drop-shadow(0 0 26px rgba(255, 180, 80, .55)); animation: logoIn 1.2s cubic-bezier(.2,.9,.2,1) both; }
 @keyframes logoIn { from { opacity: 0; transform: scale(.3) rotate(-90deg); filter: brightness(3) blur(6px); } to { opacity: 1; transform: none; } }
 #brandName { font-family: var(--font-h); font-weight: 900; font-size: 24px; letter-spacing: 7px; color: var(--c); text-shadow: var(--glow); }
 .brand-sub { font-family: var(--font-m); font-size: 10.5px; letter-spacing: 2px; color: var(--c-dim); }

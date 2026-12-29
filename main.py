@@ -790,11 +790,15 @@ def _fill_work_area() -> None:
         u.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)   # SPI_GETWORKAREA
         u.SetWindowPos(hwnd, 0, area.left, area.top, area.right - area.left,
                        area.bottom - area.top, 0x0004 | 0x0040)      # NOZORDER | SHOWWINDOW
+        winutil.set_icon(hwnd, RES_DIR / "assets" / "roboo.ico")
     except Exception as e:
         print(f"[UI] could not fit window: {e}")
 
 
 def main():
+    if os.name == "nt":
+        import ctypes                            # own taskbar button, not grouped under Python
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("rajvardhan4.ROBOO")
     api = Api()
     # Opens maximised: the HUD is designed to own the screen, and it sidesteps
     # display-scaling maths. The restore size below is used when un-maximised.

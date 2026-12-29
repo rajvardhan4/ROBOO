@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/roboo.png" width="180" alt="ROBOO logo"></p>
+
 # ROBOO — your own holographic AI assistant
 
 A JARVIS-style desktop assistant for Windows with a fully animated sci-fi HUD. Name it anything you

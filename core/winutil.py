@@ -132,6 +132,18 @@ def is_at(hwnd, x: int, y: int) -> bool:
     return False
 
 
+def set_icon(hwnd, ico: Path) -> None:
+    """Show ROBOO's icon in the taskbar and Alt+Tab instead of Python's."""
+    if not (IS_WIN and hwnd and ico.is_file()):
+        return
+    _u.LoadImageW.restype = wintypes.HANDLE
+    _u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    for which, px in ((0, 16), (1, 32)):         # title bar, taskbar
+        h = _u.LoadImageW(None, str(ico), 1, px, px, 0x10)          # from file
+        if h:
+            _u.SendMessageW(hwnd, 0x80, which, h)                   # WM_SETICON
+
+
 def show_own() -> None:
     if IS_WIN:
         focus(own_window())

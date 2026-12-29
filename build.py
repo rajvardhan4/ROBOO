@@ -32,6 +32,7 @@ PyInstaller.__main__.run([
     "--noconfirm", "--clean",
     f"--icon={HERE / 'assets' / 'roboo.ico'}",
     f"--add-data={HERE / 'web'};web",               # the HUD
+    f"--add-data={HERE / 'assets' / 'roboo.ico'};assets",
     # Google recognition needs only the FLAC encoder, not the offline models.
     f"--add-binary={SR / 'flac-win32.exe'};speech_recognition",
     *[f"--exclude-module={m}" for m in EXCLUDE],
