@@ -69,7 +69,7 @@ def split_sentences(text: str, max_parts: int = 4) -> list[str]:
 HINDI = re.compile(r"[\u0900-\u097F]")
 _FEMALE = ("en-IN-NeerjaNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural")
 # Said all the time: voiced once in advance, so they play without any wait.
-COMMON = ("Ho gaya.", "Done.", "Haan, boliye.", "Rok diya.", "Agla gaana.", "Volume kam kar diya.")
+COMMON = ("Ho gaya.", "Khol diya.", "Chala diya.", "Done.", "It's open.", "Playing.", "Ek second.", "Rok diya.")
 
 
 _SISTER = {"en-IN-PrabhatNeural": "hi-IN-MadhurNeural", "hi-IN-MadhurNeural": "en-IN-PrabhatNeural",
@@ -252,6 +252,7 @@ class _Hearing:
 
     def __init__(self, language: str, sofar: list[bytes]):
         self.language, self.q = language, queue.Queue()
+        self.audio = b""                         # filled in at the end, for a second try
         self.texts: list[str] | None = None      # best first; None = no answer yet
         self.failed = False
         for b in sofar:
@@ -291,8 +292,9 @@ class _Hearing:
 
 
 # A sentence that stops on one of these is not finished: the speaker is thinking.
-_UNFINISHED = re.compile(r"(?:^|\s)(aur|and|phir|fir|then|to|ki|ke|ka|mein|me|par|ko|se|the|a|in|on|matlab|"
-                         r"और|फिर|कि|के|का|की|में|पर|को|से)$", re.I)
+_UNFINISHED = re.compile(r"(?:^|\s)(aur|and|or|phir|fir|then|to|ki|ke|ka|mein|me|par|per|pe|ko|se|the|a|in|on|for|with|"
+                         r"matlab|koi|jo|jab|agar|lekin|kyunki|kyonki|uske|unke|iske|uska|uski|mera|meri|mere|my|suno|"
+                         r"dekho|और|फिर|कि|के|का|की|में|पर|को|से|कोई|जो|जब|अगर|लेकिन|सुनो|देखो)$", re.I)
 
 
 class Listener:
@@ -300,19 +302,33 @@ class Listener:
 
     def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str, bool, list], None],
                  on_state: Callable[[str], None], on_error: Callable[[str], None],
-                 on_start: Callable[[], None] = lambda: None):
+                 on_start: Callable[[], None] = lambda: None,
+                 is_quick: Callable[[str], bool] = lambda t: False):
         self.on_level, self.on_text, self.on_state = on_level, on_text, on_state
-        self.on_error, self.on_start = on_error, on_start
+        self.on_error, self.on_start, self.is_quick = on_error, on_start, is_quick
         self.language = "en-IN"
         self.auto = False        # capture every utterance
         self.armed = False       # capture the next utterance only
         self.paused = False      # assistant is speaking - ignore the mic
         self.device_name = ""
         self.ok = False
-        self.hearing = False     # a sentence is being spoken or recognised right now
+        self.speaking = False    # somebody is talking right now
+        self._delivering = 0     # sentences on their way to the assistant
+        self.deaf_until = 0.0    # the room still rings with ROBOO's own last word
         self._q: queue.Queue = queue.Queue()
         self._stream = None
         self._armed_at = 0.0
+
+    @property
+    def hearing(self) -> bool:
+        """A sentence is being spoken or recognised right now."""
+        return self.speaking or self._delivering > 0
+
+    def resume(self) -> None:
+        """ROBOO has finished talking: listen again, but not to the echo in the room."""
+        if self.paused:
+            self.deaf_until = time.time() + .25
+        self.paused = False
 
     # -- device ------------------------------------------------------------
     def _candidates(self):
@@ -365,17 +381,22 @@ class Listener:
 
     # -- VAD loop ----------------------------------------------------------
     PAUSE = 6            # blocks of silence (0.3 s) after which the sentence may be over: ask for the text
-    SETTLED = 9          # 0.45 s: it is over, if the text is there
-    THINKING = 28        # 1.4 s: it is over although it ends in "aur"
-    LONGEST = 400        # 20 s
+    QUICK = 9            # 0.45 s: over, when it is a complete everyday command ("volume 50")
+    SETTLED = 16         # 0.8 s: over
+    THINKING = 32        # 1.6 s: over although it ends in "aur"
+    PIECE = 70           # 3.5 s: from here on a pause closes the piece, so that it is never sent twice
+    LONGEST_PIECE = 260  # 13 s, about what the recogniser takes at once
+    LONGEST = 1800       # 90 s
 
     def _loop(self):
         floor, loud, silence, peak = 200.0, 0, 0, 0.0
         pre: list[bytes] = []
         recent: list[float] = []                 # loudness of the last 1.5 s
-        frames: list[bytes] = []                 # the sentence so far; empty = nobody is speaking
+        frames: list[bytes] = []                 # the current piece; empty = nobody is speaking
+        done: list[_Hearing] = []                # finished pieces of a long sentence
         hearing: _Hearing | None = None
-        asked = False                            # the recogniser was told that the sentence is over
+        asked = False                            # the recogniser was told that the piece is over
+        total, need = 0, 0
         last_level, last_sent = 0.0, 0.0
         while True:
             try:
@@ -393,11 +414,11 @@ class Listener:
             if self.armed and not frames and time.time() - self._armed_at > 8:
                 self.armed = False                      # nobody spoke - give up
                 self.on_state("IDLE")
-            if not (self.auto or self.armed) or self.paused:
+            if not (self.auto or self.armed) or self.paused or time.time() < self.deaf_until:
                 if hearing and not asked:
                     hearing.finish()
                 floor = 0.95 * floor + 0.05 * rms
-                hearing, frames, pre, loud, self.hearing = None, [], [], 0, False
+                hearing, frames, pre, done, loud, self.speaking = None, [], [], [], 0, False
                 continue
 
             if not frames:
@@ -407,53 +428,73 @@ class Listener:
                 else:
                     loud, floor = 0, 0.97 * floor + 0.03 * rms
                 if loud >= 2:                           # not just a click of the mouse
-                    frames, silence, asked, self.hearing, peak = list(pre), 0, False, True, rms
+                    frames, silence, asked, peak = list(pre), 0, False, rms
+                    done, total, need, self.speaking = [], 0, self.SETTLED, True
                     hearing = _Hearing(self.language, frames)
                     self.on_start()
                 continue
 
             frames.append(raw)
+            total += 1
             # Speech always has gaps. Without any for 1.5 s this is the room itself (a fan, traffic).
             if len(recent) == 30:
                 floor = max(floor, min(recent))
             peak = max(peak, rms)
             quiet = rms < max(floor * 1.7, min(100, peak * .2))
             silence = silence + 1 if quiet else 0
-            if asked and not quiet and rms > max(floor * 2.5, 90):
-                # Only a breath: go on, with everything said so far.
-                hearing, asked = _Hearing(self.language, frames), False
-                if len(frames) < self.LONGEST:
-                    continue
+            if asked and not quiet and rms > max(floor * 2.5, 90) and total < self.LONGEST:
+                # Only a breath: go on. A short piece is heard again together with what follows
+                # (more exact); a long one is kept, so the text never gets slower with the length.
+                if len(frames) >= self.PIECE:
+                    done.append(hearing)
+                    frames = frames[-4:]
+                hearing, asked, need = _Hearing(self.language, frames), False, self.SETTLED
+                self.on_state("LISTENING")
+                continue
             if not asked:
                 hearing.q.put(raw)
-                if silence >= self.PAUSE or len(frames) >= self.LONGEST:
+                if silence >= self.PAUSE or total >= self.LONGEST:
+                    hearing.audio = b"".join(frames)
                     hearing.finish()
                     asked = True
-            if not asked or (silence < self.SETTLED and len(frames) < self.LONGEST):
+                elif len(frames) >= self.LONGEST_PIECE:         # no pause for a long time
+                    hearing.audio = b"".join(frames)
+                    hearing.finish()
+                    done.append(hearing)
+                    frames = [raw]
+                    hearing = _Hearing(self.language, [])
                 continue
+            pieces = done + [hearing]
+            ready = all(h.texts is not None or h.failed for h in pieces)
+            if ready:
+                best = " ".join(h.texts[0] for h in pieces if h.texts)
+                need = (self.THINKING if _UNFINISHED.search(best) else
+                        self.QUICK if len(pieces) == 1 and best and self.is_quick(best) else self.SETTLED)
             if silence == self.SETTLED:
                 self.on_state("RECOGNISING")
-            if hearing.texts is None and not hearing.failed:
-                continue
-            texts = hearing.texts or []
-            if texts and silence < self.THINKING and len(frames) < self.LONGEST and _UNFINISHED.search(texts[0]):
+            if not ready or (silence < need and total < self.LONGEST):
                 continue
             pressed, self.armed = self.armed, False
-            audio, broken = b"".join(frames), hearing.failed
-            hearing, frames, pre, loud = None, [], [], 0
-            threading.Thread(target=self._deliver, args=(texts, broken, audio, pressed), daemon=True).start()
+            hearing, frames, pre, done, loud = None, [], [], [], 0
+            self._delivering += 1
+            self.speaking = False
+            threading.Thread(target=self._deliver, args=(pieces, pressed), daemon=True).start()
 
-    def _deliver(self, texts: list[str], broken: bool, audio: bytes, pressed: bool):
+    def _deliver(self, pieces: list[_Hearing], pressed: bool):
         """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""
         try:
-            if broken:
-                texts = self._again(audio)
-            if texts:
-                self.on_text(texts[0], pressed, texts[1:])
+            for h in pieces:
+                if h.failed:
+                    h.texts = self._again(h.audio)
+            text = " ".join(h.texts[0] for h in pieces if h.texts)
+            # Other readings help with a short, unclear command; with a long text they only cost time.
+            others = pieces[0].texts[1:] if len(pieces) == 1 and len(text) < 80 else []
+            if text:
+                self.on_text(text, pressed, others)
             else:
                 self.on_state("LISTENING" if self.auto else "IDLE")
         finally:
-            self.hearing = False
+            self._delivering -= 1
 
     def _again(self, audio: bytes) -> list[str]:
         """The live connection broke: send the whole recording once more."""

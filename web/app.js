@@ -64,7 +64,7 @@ const NX = {
       case "notice": this.toast(ev.title, ev.message); break;
       case "dock": HUD.S.paused = ev.mini; break;      // the small window is drawn by Python
       case "stop": this.stop(); break;
-      case "skip": $("chat").querySelector(".msg.user:last-of-type")?.classList.add("skipped"); break;
+      case "skip": case "merge": [...$("chat").querySelectorAll(".msg.user")].pop()?.remove(); break;   // not for ROBOO / goes on in the next one
       case "hotkey_name": this.hotkey = ev.name; this.ticker(); $("micBtn").title = `Talk (Ctrl+Space here, ${ev.name} from any app)`; break;
       case "hotkey": if (!document.querySelector(".overlay.show")) this.micPress(); break;
       case "memory": if (this.st) { this.st.memory = ev.facts; this.renderMemory(); } break;

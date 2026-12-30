@@ -507,4 +507,3 @@ input, select { font-family: var(--font-b); }
   .bottombar { grid-template-columns: 272px 1fr 330px; }
 }
 
-.msg.skipped { opacity: .35; }

@@ -323,6 +323,8 @@ class Hearing(unittest.TestCase):
             def finish(self):
                 self.texts = texts[min(len(made), len(texts)) - 1]
 
+            audio = b""
+
         done = threading.Event()
         lis = voice.Listener(lambda v: None, lambda t, p, o: (got.append(t), done.set()), lambda s: None, lambda m: None)
         lis.auto = True
@@ -331,15 +333,24 @@ class Hearing(unittest.TestCase):
             lis._q.put((wave if on else wave // 300).tobytes())
         with mock.patch.object(voice, "_Hearing", Fake):
             threading.Thread(target=lis._loop, daemon=True).start()
-            done.wait(3)
+            done.wait(1.5)
         return got, len(made)
 
     def test_a_breath_does_not_cut_the_sentence(self):
         talk, breath = [1] * 12, [0] * 7
-        self.assertEqual(self._hear([0] * 9 + talk + breath + talk + [0] * 12, [["chrome"], ["chrome kholo"]]), (["chrome kholo"], 2))
+        self.assertEqual(self._hear([0] * 9 + talk + breath + talk + [0] * 20, [["chrome"], ["chrome kholo"]]), (["chrome kholo"], 2))
+
+    def test_long_speech_is_sent_only_once(self):
+        long, breath = ([1] * 9 + [0]) * 8 + [1], [0] * 8      # with the small gaps of real speech
+        got, made = self._hear([0] * 9 + long + breath + long + breath + long + [0] * 20, [["pehle ye"], ["phir wo"], ["bas"]])
+        self.assertEqual((got, made), (["pehle ye phir wo bas"], 3))
+
+    def test_no_answer_before_the_end(self):
+        got, _ = self._hear([0] * 9 + [1] * 12 + [0] * 12, [["mujhe ek baat batao"]])
+        self.assertEqual(got, [])                               # 0.6 s is only a pause
 
     def test_unfinished_sentence_waits_longer(self):
-        got, _ = self._hear([0] * 9 + [1] * 12 + [0] * 20 + [1] * 12 + [0] * 12, [["chrome kholo aur"], ["chrome kholo aur hello likho"]])
+        got, _ = self._hear([0] * 9 + [1] * 12 + [0] * 26 + [1] * 12 + [0] * 20, [["chrome kholo aur"], ["chrome kholo aur hello likho"]])
         self.assertEqual(got, ["chrome kholo aur hello likho"])
 
     def test_a_click_is_not_speech(self):
@@ -601,6 +612,77 @@ class Turns(unittest.TestCase):
             self.a._talk_until = time.time() - 1                # nobody spoke for a while
             self.a._on_heard("computer band karo", False)
             self.assertEqual(submit.call_count, 3)
+
+    def _slow_ai(self, seen):
+        class Slow(providers.Session):
+            def turns(self): return 0
+            def run(inner, text, execute, emit, max_steps=8, quick=None, on_text=None):
+                seen.append(text)
+                time.sleep(.25)
+                on_text("Theek hai.")
+                return "Theek hai."
+        return mock.patch.object(providers, "make_session", lambda c, s, t: Slow(c, s, t))
+
+    def test_waits_while_the_user_is_still_talking(self):
+        seen, lis = [], self.a.listener
+        with self._slow_ai(seen), mock.patch.object(tools, "pc_sound", lambda: False):
+            self.a._on_heard("Nova mujhe batao ki", False)
+            time.sleep(.1)
+            lis.speaking = True                                   # goes on talking
+            self.a._on_speech()
+            time.sleep(.5)
+            self.assertFalse([e for e in self.events if e["type"] in ("stream", "speak")])
+            self.a._on_heard("mausam kaisa hai", False)
+            lis.speaking = False
+            self.assertEqual(self.replies(), ["Theek hai."])      # one answer, to all of it
+            time.sleep(.2)
+        self.assertEqual(self.replies(), ["Theek hai."])
+        self.assertTrue(seen[-1].endswith("mujhe batao ki mausam kaisa hai"), seen)
+
+    def test_noise_does_not_lose_the_request(self):
+        with self._slow_ai([]), mock.patch.object(tools, "pc_sound", lambda: False):
+            self.a._on_heard("Nova mujhe kuch batao", False)
+            self.a.listener.speaking = True
+            time.sleep(.4)
+            self.a.listener.speaking = False                      # was only a cough
+            self.assertEqual(self.replies(), ["Theek hai."])
+
+    def test_own_voice_and_repeats_are_not_requests(self):
+        self.a._talk(True)
+        with mock.patch.object(self.a, "submit") as submit:
+            self.a.said.append("Aapka gaana chala diya hai.")
+            self.a._silent_at = time.time()
+            self.a._on_speech()
+            self.a._on_heard("aapka gana chala Diya hai", False)
+            submit.assert_not_called()
+            self.a._speech_at = time.time() + 2                   # later the same words are the user's
+            self.a._on_heard("aapka gana chala Diya hai", False)
+            submit.assert_called_once()
+
+    def test_replies_do_not_repeat_the_request(self):
+        for cfg in (CFG, {"nickname": "Nova", "language": "en-US"}):
+            for name, args in (("open_app", {"name": "zebra"}), ("play_youtube", {"query": "zebra song"}),
+                               ("open_url", {"url": "https://zebra.com"})):
+                self.assertNotIn("zebra", fast.quick_reply(cfg, name, args, "Opened zebra.").lower())
+        self.assertNotEqual((fast.instant("are play button to dabaao", CFG) or [""])[0], "play_youtube")
+
+    def test_standing_instructions(self):
+        from core import memory
+        self.assertTrue(fast.to_keep("yaad rakhna aage se youtube hamesha firefox mein kholna"))
+        self.assertFalse(fast.to_keep("tumhe yaad hai kal kya hua"))
+        with self._slow_ai([]):                                   # an AI that forgets to save it
+            self.a.submit("yaad rakhna youtube hamesha firefox mein kholna", source="voice")
+            self.replies()
+            time.sleep(.2)
+        self.assertEqual(memory.rules(), ["yaad rakhna youtube hamesha firefox mein kholna"])
+        self.assertIn("hamesha firefox", self.main.system_prompt(CFG))
+        self.assertTrue(memory.concerned("youtube kholo", "open_app"))      # the AI decides
+        self.assertFalse(memory.concerned("volume 50", "set_volume"))
+        tools.execute("remember", {"fact": "Call the user Sir", "from_now_on": True, "call_me": "Sir"})
+        self.assertIn('as "Sir"', self.main.system_prompt(config.load()))
+        for r in memory.rules():
+            memory.remove(r)
+        config.save({"call_me": ""})
 
     def test_overheard_talk_is_dropped_silently(self):
         class Skips(providers.Session):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core import secret
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 def base_dir() -> Path:
@@ -32,6 +32,7 @@ DATA_DIR = _USER_DIR / "data"
 DEFAULTS: dict = {
     "nickname": "",            # the assistant's name, chosen at setup
     "user_name": "",
+    "call_me": "",             # how the user wants to be addressed, e.g. Sir
     "provider": "",            # anthropic | gemini | openai-compatible preset id
     "api_key": "",
     "base_url": "",

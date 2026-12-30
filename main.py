@@ -8,6 +8,8 @@ events with `NX.on({...})`.
 """
 from __future__ import annotations
 
+import collections
+import difflib
 import json
 import os
 import queue
@@ -61,15 +63,22 @@ APP_NAME = "ROBOO"
 def system_prompt(cfg: dict) -> str:
     nick = cfg.get("nickname") or "Roboo"
     user = cfg.get("user_name") or "the user"
+    address = cfg.get("call_me") or user
     return f"""You are {nick}, a personal AI assistant that lives on {user}'s Windows computer - \
 in the spirit of JARVIS: calm, sharp, a little witty and completely dependable.
 
-Your name is {nick}. The user's name is {user}; use it now and then, naturally.
+Your name is {nick}. The user's name is {user}. Address them as "{address}" now and then, naturally.
+
+STANDING INSTRUCTIONS from {user}. Follow every one of them, in every reply and action; they win over \
+anything below except the safety rules:
+{memory.rules_prompt()}
 
 Your replies are spoken aloud through a voice, so:
-- Keep them short: one or two sentences unless the user asks for detail.
-- Talk like a real person on a phone call: warm, relaxed, everyday words ("Haan, chala diya.", "Ek second, \
-dekh raha hoon."). Vary your words. No stiff announcements, no "command executed", no repeating the request.
+- Be brief: at most about twelve words, one sentence. More only when the user asks for an explanation.
+- NEVER repeat, quote or paraphrase what the user just said, and do not announce what they asked for. They know \
+it. Say only what is new to them: "Ho gaya.", the answer, or what went wrong.
+- Talk like a real person on a phone call: warm, relaxed, everyday words. No stiff announcements, no "enjoy", \
+no "anything else?".
 - No markdown, bullet lists, emojis or URLs in spoken replies.
 - Answer in the same language and script the user used (English, Hindi, or Hinglish in Roman script).
 
@@ -83,11 +92,12 @@ keeping about themselves, save it with remember.
 Doing tasks properly:
 - Finish the WHOLE request. "Notepad kholo aur hello likho" means open_app, then type_text - \
 not just the first step. Keep calling tools until every part is done, then reply once.
-- Be fast, like a person who talks while working. Start with one very short sentence saying what \
-you are doing ("Notepad khol kar likh raha hoon."), then in the SAME response call every tool that \
-does not need to see an earlier result - they run in the order you list them. "Notepad kholo aur \
-hello likho" = that sentence plus open_app, press_keys(ctrl+n), type_text. Afterwards say only what \
-is new: "Ho gaya." for an action, the answer for a question, or what went wrong.
+- Be fast. In your FIRST response call every tool that does not need to see an earlier result - they run in \
+the order you list them. "Notepad kholo aur hello likho" = open_app, press_keys(ctrl+n), type_text. Only when \
+the job needs several looks, put "Ek second." in front, nothing longer. Afterwards say only what is new.
+- A long message can hold several jobs: do all of them, in order, then answer once.
+- When {user} wants something kept or changed for the future ("yaad rakhna", "aage se", "never", "aisa mat karna"), \
+call remember with from_now_on=true.
 - A website in a specific browser is one call: open_url with url and browser \
 ("chrome mein gmail kholo" -> open_url(url="mail.google.com", browser="chrome")).
 - Typing tools wait by themselves until a freshly opened app is ready; do not call wait for that.
@@ -155,6 +165,7 @@ class Speech:
         self.a, self.id = a, uuid.uuid4().hex[:6]
         self.buf, self.shown, self.count = "", "", 0
         self.on = a.cfg.get("voice_enabled", True)
+        self.turn: Turn | None = None
 
     def feed(self, text: str) -> None:
         self.shown += text
@@ -165,12 +176,15 @@ class Speech:
             self.buf = self.buf[m.end():]
 
     def _say(self, sentence: str, ask: bool = False) -> None:
+        if self.turn and not self.a.may_begin(self.turn):
+            return
         if self.shown.strip():                   # nothing written yet: no empty bubble
             self.a.emit("stream", {"text": re.sub(r"\s*\n\s*", " ", self.shown).strip()})
         spoken = voice.clean_for_speech(sentence)
         if not self.on or not re.search(r"\w", spoken):
             return
         self.a.listener.paused = True
+        self.a.said.append(spoken)
         seq, self.count = self.count, self.count + 1
         name = self.a.cfg.get("voice", "en-IN-PrabhatNeural")
 
@@ -196,6 +210,10 @@ class Turn:
         self.reply = ""
         self.speech: Speech | None = None
         self.voice = self.open = False         # spoken; spoken without the name
+        self.text, self.source = "", "text"
+        self.begun = False                     # something was said or done: too late to take it back
+        self.merged = False                    # the user went on talking: it is part of the next turn
+        self.fresh = False                     # first words of a new conversation
         self.others: list[str] = []            # what else the speech may have been
         self.held = ""                         # start of an open reply: it may turn out to be SKIP
 
@@ -231,6 +249,10 @@ class Assistant:
         self.dock: dock.Dock | None = None
         self._talk_until = 0.0                     # until then the name is not needed
         self._talk_timer: threading.Timer | None = None
+        self._turn_lock = threading.Lock()
+        self._fresh = False
+        self.said: collections.deque[str] = collections.deque(maxlen=6)    # ROBOO's own last sentences
+        self._speech_at = self._silent_at = 0.0    # someone began to speak; ROBOO stopped speaking
         tools.ctx.clear = lambda x, y: self.dock and self.dock.clear(x, y)
         tools.ctx.arrange = self.arrange
         tools.ctx.emit = self.emit
@@ -239,7 +261,7 @@ class Assistant:
         tools.ctx.vision = lambda img, q: self._ensure_session().vision(img, q)
         self.listener = voice.Listener(self._on_level, self._on_heard, self._on_mic_state,
                                        lambda m: self.emit("notice", {"title": "SPEECH", "message": m}),
-                                       self._on_speech)
+                                       self._on_speech, lambda t: bool(fast.instant(t, self.cfg)))
         threading.Thread(target=self._worker, daemon=True, name="brain").start()
 
     # -- plumbing --------------------------------------------------------
@@ -436,7 +458,7 @@ class Assistant:
         if m:
             return self.set_mode(m)
         hit = fast.instant(text, self.cfg)
-        if not hit:
+        if not hit or memory.concerned(text, hit[0]):    # a standing instruction may change what to do
             return None
         name, args = hit
         out = self._run_tool(turn, name, args)
@@ -559,14 +581,53 @@ class Assistant:
 
     def _on_speech(self) -> None:
         """Someone began to speak: be ready to answer by the time they finish."""
+        self._speech_at = time.time()
         if self.listener.armed or self._talking():
             self.warm()
             self.warm_voice()
+
+    def may_begin(self, turn: Turn) -> bool:
+        """Called before the first word or action of a turn. While the user is still talking it
+        waits; if they went on with the request, this turn is dropped and False comes back."""
+        if turn.voice and not turn.begun and self.listener.hearing and not tools.pc_sound():
+            end = time.time() + 20
+            while self.listener.hearing and time.time() < end and not turn.cancelled.is_set():
+                time.sleep(.03)
+        with self._turn_lock:
+            if turn.cancelled.is_set():
+                return False
+            turn.begun = True
+            return True
+
+    def _continues(self, text: str) -> str:
+        """The user only paused: put what they said before in front, and drop that turn."""
+        turn = self._turn
+        if not (turn and self.busy and turn.voice) or self._speech_at - turn.heard_at > 4 or tools.pc_sound():
+            return text
+        with self._turn_lock:
+            if turn.begun or turn.cancelled.is_set():
+                return text
+            turn.merged = True
+            turn.cancelled.set()
+        self._fresh = self._fresh or turn.fresh
+        turn.done.set()
+        return f"{turn.text} {text}"
+
+    def _own_echo(self, text: str) -> bool:
+        """The microphone caught ROBOO's own voice."""
+        if self._speech_at - self._silent_at > .6:
+            return False
+        key = lambda s: re.sub(r"[^\w ]", "", hindi.romanise(s).lower())
+        t = key(text)
+        return len(t) > 5 and any(difflib.SequenceMatcher(None, t, key(s)).ratio() > .75 or t in key(s) for s in self.said)
 
     def _on_heard(self, text: str, pressed: bool, others: list | tuple = ()) -> None:
         if self._confirms:
             return self._spoken_answer(text)
         source, nick = "voice", self.cfg.get("nickname") or "Roboo"
+        fresh = not self._talking()
+        if not pressed and self._own_echo(text):
+            return self._on_mic_state("LISTENING")
         if not self.busy and self._talking() and fast.sleep_command(text, nick):
             self._talk(False)
             return self._on_mic_state("LISTENING" if self.listener.auto else "IDLE")
@@ -589,7 +650,12 @@ class Assistant:
         if source == "voice":
             self._talk(True)
         self.warm_voice()
-        self.submit(text, source=source, others=others)
+        self._fresh = self._fresh or fresh
+        if self.busy and fast.halt(text):
+            self.stop()
+            return
+        whole = self._continues(text)
+        self.submit(whole, source=source, others=others if whole == text else ())
 
     def remind(self, message: str, late: bool) -> None:
         self.emit("reminder", {"message": message})
@@ -613,8 +679,11 @@ class Assistant:
         if text and self.busy and fast.stop_command(text, self.cfg.get("nickname", "")):
             self.stop()
         elif text:
-            if self.busy:                        # heard while working: it is next
-                self.emit("notice", {"title": "NEXT", "message": text})
+            turn = self._turn
+            if self.busy and turn and not turn.done.is_set():
+                if turn.text.lower() == text.lower() and source != "text":
+                    return                       # the same words again: it is being done already
+                self.emit("notice", {"title": "NEXT", "message": "Iske baad karta hoon."})
             self._jobs.put((text, source, others))
 
     def _worker(self):
@@ -622,6 +691,9 @@ class Assistant:
             text, source, others = self._jobs.get()
             turn = self._turn = Turn()
             speech = turn.speech = Speech(self)
+            speech.turn = turn
+            turn.text, turn.source, turn.heard_at = text, source, time.time()
+            turn.fresh, self._fresh = self._fresh, False
             turn.others = list(others)[:3]
             turn.voice, turn.open = source in ("voice", "open"), source == "open"
             self.busy = True
@@ -634,6 +706,10 @@ class Assistant:
                              name="turn").start()
             turn.done.wait()
             self.busy = False
+            if turn.merged:                      # goes on as part of the next one
+                self.session = None
+                self.emit("merge")
+                continue
             if self.dock:
                 self.dock.back()
             if turn.skipped:                     # overheard, not a request
@@ -649,6 +725,13 @@ class Assistant:
                 self.speech_over()
                 continue
             history.add(text, turn.reply)
+            called = {n for n, _, _ in turn.tools}
+            if fast.to_keep(text) and "remember" not in called:
+                tools.remember(text, True)       # the AI forgot to: keep the user's own words
+                called.add("remember")
+            if "remember" in called:
+                self.cfg = config.load()
+                self.session = None              # the next request starts with it in mind
             if turn.reply not in re.sub(r"\s+", " ", speech.shown):
                 speech.feed("\n" + turn.reply)    # not streamed: an instant command or an error
             spoken = speech.end()                # flushes the last words into the live message
@@ -662,10 +745,13 @@ class Assistant:
         """Everything said so far has been heard, and the work goes on: listen meanwhile."""
         speech = self._turn.speech if self._turn else None
         if self.busy and not self._confirms and speech and speech.id == sid and speech.count == spoken:
-            self.listener.paused = False
+            self._silent_at = time.time()
+            self.listener.resume()
 
     def speech_over(self) -> None:
-        self.listener.paused = False
+        if self.listener.paused:
+            self._silent_at = time.time()
+        self.listener.resume()
         if not self.busy:
             self.state("LISTENING" if self.listener.auto else "IDLE")
 
@@ -678,6 +764,8 @@ class Assistant:
             if not reply:
                 stamp = time.strftime("%A %d %B %Y, %I:%M %p")
                 heard = "(heard without your name) " if turn.open else ""
+                if turn.fresh:
+                    heard = "(a new conversation starts) " + heard
                 if turn.others:
                     heard += f"(speech, may also have been: {' / '.join(turn.others)}) "
                 reply = self._ask(turn, f"[{stamp}] {heard}{text}") or "Done."
@@ -687,14 +775,14 @@ class Assistant:
             reply = f"AI provider error: {e}"
         except Exception as e:
             reply = f"Kuch gadbad ho gayi: {e}"
-        if not turn.cancelled.is_set():
+        if self.may_begin(turn):
             if reply.startswith(("AI provider error", "Kuch gadbad")):
                 self.session = None
             turn.reply = re.sub(r"\s+", " ", reply)
             turn.done.set()
 
     def _run_tool(self, turn: Turn, name: str, args: dict) -> str:
-        if turn.cancelled.is_set():
+        if not self.may_begin(turn):
             raise Cancelled
         tid = uuid.uuid4().hex[:6]
         brief = ", ".join(f"{k}={str(v)[:40]}" for k, v in args.items())
@@ -939,9 +1027,8 @@ class Api:
         cfg = config.load()
         h = time.localtime().tm_hour
         part = "morning" if h < 12 else "afternoon" if h < 17 else "evening"
-        user = cfg.get("user_name") or ""
-        text = f"Good {part}{', ' + user if user else ''}. {cfg.get('nickname') or 'Roboo'} " \
-               f"online. All systems nominal."
+        user = cfg.get("call_me") or cfg.get("user_name") or ""
+        text = f"Good {part}{', ' + user if user else ''}."
         threading.Thread(target=self._assistant.say, args=(text,), daemon=True).start()
 
     def stats(self):

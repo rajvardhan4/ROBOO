@@ -417,6 +417,20 @@ def _in_use() -> str:
     return p if p in _BROWSERS.values() else ""
 
 
+def pc_sound() -> bool:
+    """Is the PC playing something? Then what the microphone hears may be that."""
+    try:
+        from comtypes import CLSCTX_ALL, CoInitialize
+        from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+        CoInitialize()
+        dev = AudioUtilities.GetSpeakers()
+        dev = getattr(dev, "_dev", dev)
+        meter = dev.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None).QueryInterface(IAudioMeterInformation)
+        return meter.GetPeakValue() > .005
+    except Exception:
+        return False
+
+
 @tool("open_url", "Open a website. If that site is already open, its tab is used again instead of opening another. "
       "Set private=true for an incognito / InPrivate / private window (works with no URL too).",
       {"url": _s("URL or site; leave empty for a blank window"),
@@ -1180,12 +1194,17 @@ def set_reminder(minutes: float, message: str) -> str:
     return f"Reminder set for {minutes:g} minutes from now."
 
 
-@tool("remember", "Save a fact about the user to long-term memory (name, preferences, "
-      "projects, people).", {"fact": _s("The fact to remember")}, ["fact"])
-def remember(fact: str) -> str:
-    memory.add(fact)
+@tool("remember", "Save something to long-term memory: a fact about the user, or an instruction for how you should "
+      "behave from now on (\"yaad rakhna\", \"aage se\", \"always\", \"never\", \"don't do that again\").",
+      {"fact": _s("What to remember, complete and clear on its own, as an instruction if it is one"),
+       "from_now_on": {"type": "boolean", "description": "true = an instruction to follow in every later conversation"},
+       "call_me": _s("Only when the user says how to address them, e.g. Sir")}, ["fact"])
+def remember(fact: str, from_now_on: bool = False, call_me: str = "") -> str:
+    memory.add(fact, bool(from_now_on))
+    if call_me.strip():
+        config.save({"call_me": call_me.strip()[:40]})
     ctx.emit("memory", {"facts": memory.facts()})
-    return "Saved to memory."
+    return "Saved to memory. Confirm in two or three words, without repeating it."
 
 
 @tool("forget", "Remove facts from memory that contain the given text.",

@@ -158,9 +158,10 @@ class Dock:
         elif kind == "talk":
             p.open = ev["open"]
         elif kind in ("chat", "stream"):
-            p.line = ev["text"][-160:] if kind == "stream" else ev["text"]
+            # Never the user's own words: only what ROBOO has to say.
+            p.line = ev["text"][-160:] if kind == "stream" else ev["text"] if ev["role"] == "assistant" else ""
         elif kind == "notice":
-            p.line = ("Agla kaam: " if ev["title"] == "NEXT" else "") + ev["message"]
+            p.line = ev["message"]
         elif kind == "reminder":
             p.line = "Reminder: " + ev["message"]
         elif kind == "skip":

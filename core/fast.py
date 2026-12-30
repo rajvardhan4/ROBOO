@@ -36,26 +36,18 @@ def _hinglish(cfg: dict) -> bool:
     return not str(cfg.get("language", "")).startswith(("en-US", "en-GB"))
 
 
-def _title(s: str) -> str:
-    return " ".join(w if w.isupper() else w.capitalize() for w in s.split())
-
-
 def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
     if failed(out):
         return None                       # let the AI explain what went wrong
     hi = _hinglish(cfg)
     if name == "open_app":
-        n = _title(str(args.get("name", "")).strip())
-        return f"{n} khol diya." if hi else f"Opened {n}."
+        return "Khol diya." if hi else "It's open."
     if name == "open_url":
         if args.get("private"):
             return "Incognito window khol di." if hi else "Opened a private window."
-        site = re.sub(r"^https?://(www\.)?", "", str(args.get("url", ""))).split("/")[0]
-        site = _title(re.sub(r"\.(com|in|org|net|io|co)\b.*", "", site)) or "Browser"
-        return f"{site} khol diya." if hi else f"Opened {site}."
+        return "Khol diya." if hi else "It's open."
     if name == "play_youtube":
-        q = str(args.get("query", "")).strip()
-        return f"YouTube par {q} chala diya." if hi else f"Playing {q} on YouTube."
+        return "Chala diya." if hi else "Playing."
     if name == "set_volume":
         if args.get("mute") is True:
             return "Mute kar diya." if hi else "Muted."
@@ -64,7 +56,7 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         m = re.search(r"(\d+)%", out)
         if m and (args.get("level") is not None or args.get("change") is not None):
             lv = int(m.group(1))                # what it really is now
-            return f"Volume {lv} percent kar diya." if hi else f"Volume set to {lv} percent."
+            return f"Volume {lv}."
         return None                       # a volume *reading* needs real phrasing
     if name == "media_control":
         a = args.get("action", "")
@@ -82,18 +74,14 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         m = re.match(r"(Moved to the Recycle Bin:|Moved|Copied|Renamed|Made the folder) ?(.*)", out)
         if not m:
             return None                       # a question or a problem: the AI should say it
-        what = str(args.get("path", "")).replace("\\", "/").rsplit("/", 1)[-1] if "*" not in str(args.get("path")) else "Files"
-        return {"Moved to the Recycle Bin:": f"{what} Recycle Bin mein daal di.", "Moved": f"{what} move kar di.",
-                "Copied": f"{what} copy kar di.", "Renamed": f"Naam {args.get('to')} kar diya.",
-                "Made the folder": f"{what} folder bana diya."}[m.group(1)]
+        return {"Moved to the Recycle Bin:": "Recycle Bin mein daal di.", "Moved": "Move kar di.",
+                "Copied": "Copy kar di.", "Renamed": "Naam badal diya.", "Made the folder": "Folder bana diya."}[m.group(1)]
     if name == "move_yourself":
         return "Ho gaya." if hi else "Done."
     if name == "click":
         if "Nothing visible changed" in out:
             return None                       # not finished: the AI should look again
-        m = re.match(r"Clicked [\w ]+? '(.+?)' in ", out)
-        what = m.group(1)[:50] if m else ""
-        return f"{what} daba diya." if hi else f"Clicked {what}."
+        return "Ho gaya." if hi else "Done."
     if name in ("type_text", "press_keys", "scroll", "window"):
         return "Ho gaya." if hi else "Done."
     return None
@@ -120,6 +108,14 @@ _STOP = re.compile(r"(stop|cancel|stop it|ruko|ruk jao|rok do|bas|bas karo|chup|
 
 def stop_command(text: str, nick: str = "") -> bool:
     return bool(_STOP.fullmatch(_clean(text, nick)))
+
+
+_HALT = re.compile(r"\b(ruko|ruk jao|mat karna|mat karo|rehne do|cancel)\b")
+
+
+def halt(text: str) -> bool:
+    """Said while ROBOO works: "ruko ruko mat karna" anywhere in it means stop at once."""
+    return bool(_HALT.search(_plain(text)))
 
 
 _SLEEP = re.compile(r"(?:bas|so jao|chup|chup ho jao|chup raho|ab mat suno|mat suno|sunna band karo|"
@@ -160,6 +156,16 @@ def place_command(text: str, nick: str = "") -> str | None:
     return "-".join(p for p in (y, x) if p) or "center"
 
 
+_KEEP = re.compile(r"\byaad rakh(?!a hai|e ho|i hai)|\bremember (?:this|that)\b|\b(?:aage|aaj) se\b.*\b(?:mat|nahi|na|hamesha|"
+                   r"karna|bolna|rakhna|kholna|dena|karo)\b|\bfrom now on\b|याद रख")
+
+
+def to_keep(text: str) -> bool:
+    """The user asks to have something remembered."""
+    t = _plain(text)
+    return bool(_KEEP.search(t)) and not re.search(r"\byaad mat\b|\bmat yaad\b", t)
+
+
 def mode_command(text: str) -> str | None:
     """'super fast mode', 'fast mode on', 'medium mode', 'low mode' -> mode name."""
     t = _plain(text)
@@ -190,9 +196,10 @@ _KEYS = {"enter", "escape", "esc", "tab", "space", "backspace", "delete", "ctrl"
 
 
 def _clean(text: str, nick: str) -> str:
-    t = _plain(text)
+    t = _plain(text).replace("dabaao", "dabao")
     words = [w for w in (nick.lower(), "please", "plz", "zara", "jaldi", "hey", "ok", "okay",
-                         "ab", "abhi", "achha", "acha", "accha", "arre", "are", "haan", "bhai", "to")
+                         "ab", "abhi", "achha", "acha", "accha", "arre", "are", "haan", "bhai", "to",
+                         "meri baat suno", "suno", "dekho", "theek hai", "thik hai")
              if w]
     for _ in range(3):
         for w in words:
@@ -239,7 +246,7 @@ def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
          or re.fullmatch(r"scroll (?:karo )?(neeche|niche|upar|uper|down|up)(?: (?:karo|kar do))?", t))
     if m:
         return "scroll", {"direction": "up" if m.group(1) in ("upar", "uper", "up") else "down"}
-    m = (re.fullmatch(r"(.+?) (?:(?:wala |vala )?(?:button|link|tab|key) )?(?:ko |par |pe )?(?:click (?:karo|kar do)|dabao|daba do|press karo)", t)
+    m = (re.fullmatch(r"(.+?) (?:(?:wala |vala )?(?:button|link|tab|key) )?(?:ko |to |par |pe )?(?:click (?:karo|kar do)|dabao|daba do|press karo)", t)
          or re.fullmatch(r"(?:click|press|tap)(?: on)?(?: the)? (.+?)(?: button| link| tab| key)?", t))
     if m:
         what = m.group(1)
@@ -283,6 +290,6 @@ def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
     m = (re.match(r"^play\s+(.+)$", t)
          or re.match(r"^(.+?)\s+(?:bajao|play karo|play kro|play kar do)$", t)
          or re.match(r"^(.+?(?:gaana|gaane|gana|gane|song|songs|music))\s+(?:chalao|lagao|sunao)$", t))
-    if m:
+    if m and not re.search(r"\b(button|dabao|daba|pause|yeh|ye|isko|usko|wala|wali)\b", m.group(1)):
         return "play_youtube", {"query": m.group(1).strip()}
     return None
