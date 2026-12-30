@@ -427,6 +427,27 @@ class Commands(unittest.TestCase):
         }.items():
             self.assertEqual(fast.instant(text, CFG), want, text)
 
+    def test_several_commands_at_once_need_no_ai(self):
+        yt = lambda q, **k: ("play_youtube", {"query": q, **k})
+        for t, want in (
+                ("youtube kholo aur arijit ke gaane chalao", [yt("arijit ke gaane")]),
+                ("firefox mein youtube kholo aur usmein arijit ke gaane chalao", [yt("arijit ke gaane", browser="firefox")]),
+                ("chrome kholo aur volume 30 karo", [("open_app", {"name": "chrome"}), ("set_volume", {"level": 30})]),
+                ("क्रोम खोलो और वॉल्यूम 50 करो", [("open_app", {"name": "chrome"}), ("set_volume", {"level": 50})]),
+                ("chrome band karo", [("close_app", {"name": "chrome"})]),
+                ("volume 50", [("set_volume", {"level": 50})]),
+                ("notepad kholo aur hello likho", []), ("lock aur key gaana chalao", [yt("lock aur key gaana")]), ("youtube band karo", []),
+                ("chrome band mat karo", []), ("chrome kholo aur settings button dabao", []),
+                ("computer band karo", []), ("band karo", [])):
+            self.assertEqual(fast.steps(t, CFG), want, t)
+        self.assertEqual(fast.steps("rock and roll gaana chalao", CFG), [yt("rock and roll gaana")])
+
+    def test_clock(self):
+        for t in ("time kya hua hai", "kitne baje hain", "aaj kya tarikh hai", "what time is it"):
+            self.assertTrue(fast.clock(t, CFG), t)
+        for t in ("alarm ka time batao", "meeting kitne baje hai", "time waste mat karo"):
+            self.assertIsNone(fast.clock(t, CFG), t)
+
     def test_named_browser(self):
         yt = "https://www.youtube.com"
         for t, want in (("firefox mein youtube kholo", ("open_url", {"url": yt, "browser": "firefox"})),
@@ -560,6 +581,25 @@ class Turns(unittest.TestCase):
         # request, live text, final text - live text after the final one would show it twice
         self.assertEqual((shown[0], shown[-1], shown.count("chat")), ("chat", "chat", 2))
 
+    def test_open_and_write_in_one_call(self):
+        done = []
+        real = tools.execute
+        def ex(n, a):
+            done.append((n, *a.values()))
+            return real(n, a) if n == "open_app" else self.answer_
+        with mock.patch.object(tools, "_open_app", lambda n, w: f"Opened {n}."), mock.patch.object(tools, "execute", ex):
+            self.answer_ = "Typed."
+            self.assertIn("written", tools.execute("open_app", {"name": "Notepad", "write": "hello"}))
+            self.assertEqual(done[1:], [("press_keys", "ctrl+n"), ("type_text", "hello")])
+            done.clear()
+            tools.execute("open_app", {"name": "calculator", "write": "5+5="})
+            self.assertEqual(done[1:], [("type_text", "5+5=")])
+            self.answer_ = "Could not type: no window"
+            done.clear()
+            self.assertTrue(fast.failed(tools.execute("open_app", {"name": "notepad", "write": "hello"})))
+            self.assertEqual(len(done), 2)                       # no new page: nothing is typed anywhere
+            self.assertTrue(fast.failed(tools.execute("open_app", {"name": "youtube", "write": "x"})))
+
     def test_click_that_finds_nothing_goes_to_the_ai(self):
         turn = self.main.Turn()
         with mock.patch.object(tools, "execute", lambda n, a: "Target not found: nothing"):
@@ -682,6 +722,69 @@ class Turns(unittest.TestCase):
             t.finish(reply)
             self.assertEqual((t.quiet, t.reply), (quiet, text), reply)
 
+    def _script(self, *answers):
+        """A pretend AI: each answer is a list of (tool, args), or a text."""
+        asked = []
+        class Says(providers.Session):
+            def turns(self): return 0
+            def run(inner, text, execute, emit, max_steps=8, quick=None, on_text=None):
+                while True:
+                    asked.append(text)
+                    a = answers[len(asked) - 1]
+                    if isinstance(a, str):
+                        on_text(a)
+                        return a
+                    done = [(n, k, execute(n, k)) for n, k in a]
+                    r = quick(done)
+                    if r:
+                        on_text(r)
+                        return r
+        return asked, mock.patch.object(providers, "make_session", lambda c, s, t: Says(c, s, t))
+
+    def _said(self, text, results, *answers):
+        self.events.clear()
+        self.a.session = None
+        asked, ai = self._script(*answers)
+        with ai, mock.patch.object(tools, "execute", lambda n, a: results.get(n, "ok")):
+            self.a.submit(text)
+            return self.replies(), len(asked), self.a._turn.quiet
+
+    def test_the_turn_ends_when_everything_asked_for_is_done(self):
+        op, ty, nw = ("open_app", {"name": "x"}), ("type_text", {"text": "hello"}), ("press_keys", {"keys": "ctrl+n"})
+        cl, we, vo = ("click", {"target": "x"}), ("get_weather", {}), ("set_volume", {"change": -10})
+        note = "notepad kholo aur hello likho"
+        for text, results, answers, want in (
+                (note, {}, [[op, nw, ty]], (["Ho gaya."], 1, True)),
+                (note, {}, [[("open_app", {"name": "x", "write": "hello"})]], (["Khol diya."], 1, True)),
+                (note, {}, [[op], [nw, ty]], (["Ho gaya."], 2, True)),            # one step at a time
+                (note, {}, [[op, nw], [ty]], (["Ho gaya."], 2, True)),            # a new page is not the text
+                ("notepad kholo hello likho", {}, [[op], [ty]], (["Ho gaya."], 2, True)),     # speech has no commas
+                ("mummy ko whatsapp par message karo ki main der se aaungi", {}, [[("send_whatsapp", {})]], (["Ho gaya."], 1, True)),
+                ("excel mein nayi sheet banao", {}, [[op], [nw], "DONE"], (["Ho gaya."], 3, True)),
+                # failed, something to tell, or clicked to get somewhere: the AI goes on
+                (note, {"type_text": "Could not type"}, [[op, ty], "Nahi likh paya."], (["Nahi likh paya."], 2, False)),
+                ("volume kam karke mausam batao", {}, [[vo], [we], "18 degree."], (["18 degree."], 3, False)),
+                ("profiles wali sheet dikhao", {}, [[cl], "DONE"], (["Ho gaya."], 2, True)),
+                ("yaad rakhna aage se aisa mat karna", {}, [[("remember", {"fact": "x"})]], (["Yaad rakh liya."], 1, False)),
+                ("mausam batao", {}, [[we], "Haan, ho gaya.", "18 degree."], (["18 degree."], 3, False)),
+                # it claims to be done but did nothing
+                ("wo wala kaam karo yaar", {}, ["DONE", [ty]], (["Ho gaya."], 2, True)),
+                ("wo wala kaam karo yaar", {}, ["DONE", "DONE"], (["Ye nahi ho paya, ek baar phir bolo."], 2, False))):
+            self.assertEqual(self._said(text, results, *answers), want, (text, answers))
+
+    def test_counting_what_is_asked_for(self):
+        for t, n in (("chrome kholo", 1), ("volume kam kar do", 1), ("mummy ko message bhej do", 1), ("open chrome", 1),
+                     ("youtube kholo arijit ke gaane chalao", 2), ("notepad kholo aur hello likho", 2),
+                     ("open notepad write hello", 2), ("[Monday, 10:00 AM] (heard without your name) gmail kholo", 1),
+                     ("notepad kholo uske baad volume kam kar dena phir mausam batao", 3)):
+            self.assertGreaterEqual(fast.parts(t), n, t)
+            self.assertLessEqual(fast.parts(t), n + 1, t)
+        said = lambda **k: [("x", k, "ok")]
+        self.assertEqual(fast.parts("mummy ko message karo ki call karo aur khana banao", said(message="Call karo aur khana banao")), 1)
+        self.assertEqual(fast.parts("notepad kholo aur hello likho", said(text="hello")), 2)
+        for t in ("chrome kholo", "volume kam kar do", "mummy ko message bhej do", "open chrome"):
+            self.assertEqual(fast.parts(t), 1, t)
+
     def test_early_start_waits_for_the_end(self):
         lis = self.a.listener
         with self._ai("Theek hai."), mock.patch.object(tools, "pc_sound", lambda: True):
@@ -695,6 +798,17 @@ class Turns(unittest.TestCase):
         time.sleep(.2)
         self.assertEqual([e["text"] for e in self.events if e["type"] == "chat"], ["mujhe kuch batao Delhi ka", "Theek hai."])
         self.assertIsNone(self.a._early)
+
+    def test_a_repeated_question_is_never_taken_for_the_tv(self):
+        history.clear()
+        self.a._talk(True)
+        asked, ai = self._script("Delhi hai.", "SKIP", "Delhi hai.")
+        with ai:
+            for t in ("Bharat ki rajdhani kya hai", "koi aur baat yahan chal rahi thi", "bharat ki rajdhani kya hai?"):
+                self.a._jobs.put(self.main.Turn(t, "open"))
+                time.sleep(.3)
+        self.assertEqual(["without your name" in q for q in asked], [True, True, False])
+        history.clear()
 
     def test_overheard_talk_starts_nothing(self):
         self.a._on_early("computer band karo", False, [])
@@ -904,6 +1018,81 @@ class Streams(unittest.TestCase):
         self.assertEqual((said, ran), ("Kar raha hoon.Ho gaya.", [("open_app", {"name": "chrome"})]))
         self.assertEqual(out, "Kar raha hoon. Ho gaya.")
         self.assertEqual(s.messages[3], {"role": "tool", "tool_call_id": "a", "content": "ok"})
+
+    def test_every_ai_is_asked_only_once_for_a_simple_job(self):
+        """Claude, Gemini and the OpenAI shape: the turn ends with the tools, not with a second request."""
+        quick = lambda calls: "Ho gaya." if [n for n, _, _ in calls] == ["open_app", "set_volume"] else None
+        two = [("open_app", {"name": "x"}), ("set_volume", {"level": 5})]
+        d = {"choices": [{"delta": {"tool_calls": [{"index": i, "id": str(i), "function": {"name": n, "arguments": __import__("json").dumps(a)}}
+                                                   for i, (n, a) in enumerate(two)]}}]}
+        g = {"candidates": [{"content": {"parts": [{"functionCall": {"name": n, "args": a}} for n, a in two]}}]}
+        for cfg, reply in (({"provider": "openai", "model": "m"}, d), ({"provider": "gemini", "model": "m"}, g)):
+            ran, s = [], providers.make_session({**cfg, "api_key": "k"}, "sys", tools.schemas())
+            with mock.patch.object(providers._http, "post", side_effect=[self._reply(reply)]) as post:
+                self.assertEqual(s.run("hi", lambda n, a: ran.append((n, a)) or "ok", None, quick=quick), "Ho gaya.")
+            self.assertEqual((ran, post.call_count), (two, 1), cfg)
+        ran, s = [], providers.make_session({"provider": "anthropic", "model": "claude-haiku-5-5", "api_key": "k"}, "sys", tools.schemas())
+        blocks = [mock.Mock(type="tool_use", id=str(i), input=a) for i, (_, a) in enumerate(two)]
+        for b, (n, _) in zip(blocks, two):
+            b.name = n
+        def create(messages, tools=True, on_text=None, on_tool=None):
+            [on_tool(b.name, dict(b.input)) for b in blocks]
+            return mock.Mock(content=blocks, stop_reason="tool_use")
+        with mock.patch.object(s, "_create", side_effect=create) as c:
+            self.assertEqual(s.run("hi", lambda n, a: ran.append((n, a)) or "ok", None, quick=quick), "Ho gaya.")
+        self.assertEqual((ran, c.call_count), (two, 1))
+
+    def test_openai_starts_each_tool_when_it_is_complete(self):
+        d = lambda i, n="", a="": {"choices": [{"delta": {"tool_calls": [{"index": i, "id": str(i), "function": {"name": n, "arguments": a}}]}}]}
+        out, _, ran, s = self._run({"provider": "openai", "model": "m", "api_key": "k"},
+                                   self._reply(d(0, "open_app", '{"name": "a"}'), d(1, "type_text", '{"te'), d(1, a='xt": "b"}'),
+                                               d(2, "wait", "{bad")),
+                                   self._reply({"choices": [{"delta": {"content": "Ok."}}]}))
+        self.assertEqual(ran, [("open_app", {"name": "a"}), ("type_text", {"text": "b"})])
+        self.assertEqual([m["content"] for m in s.messages if m["role"] == "tool"], ["ok", "ok", "Bad arguments: not valid JSON."])
+
+    def _race(self, plan, others=("b", "c")):
+        """plan: model -> (seconds, status)"""
+        failed, asked = [], []
+        def post(url, **k):
+            m = url.split("/models/")[1].split(":")[0]
+            asked.append(m)
+            wait, status = plan[m]
+            time.sleep(wait)
+            r = self._reply({"candidates": [{"content": {"parts": [{"text": m}]}}]})
+            r.ok, r.status_code, r.text = status == 200, status, "x"
+            r.json.return_value = {"error": {"message": "x"}}
+            return r
+        s = providers.make_session({"provider": "gemini", "model": "a", "api_key": "k", "_others": lambda: list(others),
+                                    "_failed": lambda m, e: failed.append((m, e.status))}, "s", [])
+        t = time.time()
+        with mock.patch.object(providers._http, "post", post):
+            try:
+                out = s.run("hi", None, None)
+            except providers.ProviderError as e:
+                out = e.status
+        return out, asked, failed, time.time() - t
+
+    def test_a_slow_or_busy_model_is_overtaken(self):
+        out, asked, failed, took = self._race({"a": (3, 200), "b": (.1, 200)}, ("b",))
+        self.assertEqual((out, asked, failed), ("b", ["a", "b"], []))
+        self.assertLess(took, 2.2)
+        out, asked, failed, took = self._race({"a": (0, 429), "b": (0, 503), "c": (.1, 200)})
+        self.assertEqual((out, asked, failed), ("c", ["a", "b", "c"], [("a", 429), ("b", 503)]))
+        self.assertLess(took, 1)
+        self.assertEqual(self._race({"a": (.1, 200)})[:3], ("a", ["a"], []))          # the usual case: one request
+        self.assertEqual(self._race({"a": (0, 401)})[:3], (401, ["a"], []))           # a wrong key is wrong everywhere
+        self.assertEqual(self._race({"a": (0, 429), "b": (0, 429)}, ("b",))[0], 429)
+
+    def test_the_model_that_is_fast_right_now_goes_first(self):
+        now = time.time()
+        for known, want in (({}, "abc"), ({"a": 3, "b": .9}, "bca"), ({"a": 1.0, "b": .9}, "abc"), ({"a": 1.0, "b": 4}, "acb")):
+            with mock.patch.dict(providers._pace, {m: (s, now) for m, s in known.items()}, clear=True):
+                self.assertEqual("".join(providers.fastest_first(list("abc"))), want, known)
+        with mock.patch.dict(providers._pace, {"b": (1.5, now)}, clear=True), mock.patch.dict(providers._asked, {"a": now - 3}):
+            self.assertEqual(providers.fastest_first(["a", "b"]), ["b", "a"])          # a has been silent for 3 s
+        with mock.patch.dict(providers._pace, {"a": (9, now - 400)}, clear=True):      # long ago: try it again
+            self.assertEqual(providers.fastest_first(["a", "b"]), ["a", "b"])
 
     def test_gemini(self):
         c = lambda *p: {"candidates": [{"content": {"parts": list(p)}}]}

@@ -47,6 +47,8 @@ and "speak replies".
 - **Enter**: send a typed command
 - **Esc** or the red **STOP** button: stop speaking, thinking or working
 - **Talk over it** and it stops at once and listens
+- Fast with every AI: clear commands, also several at once ("youtube kholo aur arijit ke gaane chalao"), run without
+  the AI, other jobs need one request; with Gemini it asks the model that answers fastest at the moment
 - Small jobs are done without a word; ask "ho gaya kya?" when you want to hear it
 - Settings → **Always listening** keeps the mic open; say its name to begin ("Nova, chrome kholo"),
   then go on without it

@@ -11,6 +11,7 @@ quick_reply() - after the AI picks a simple action tool, the spoken "done" is
 from __future__ import annotations
 
 import re
+import time
 
 from core import tools
 from core.hindi import romanise
@@ -25,6 +26,31 @@ _FAIL = ("failed", "could not", "not found", "unknown tool", "bad arguments",
 
 def failed(out: str) -> bool:
     return any(w in out.lower()[:120] for w in _FAIL)
+
+
+def over(name: str, args: dict, out: str) -> bool:
+    """Did this action work, with nothing left to look at or to tell?"""
+    if failed(out) or "Nothing visible changed" in out:
+        return False
+    if name == "manage_files":
+        return out.startswith(("Moved", "Copied", "Renamed", "Made", "Undone"))
+    if name == "set_volume":
+        return any(args.get(k) is not None for k in ("level", "change", "mute"))
+    if name == "window":
+        return args.get("action") != "list"
+    return name == "wait" or name not in READ_ONLY
+
+
+def aloud(cfg: dict, name: str, args: dict) -> str | None:
+    """What the user cannot see on the screen is confirmed in two words."""
+    hi = _hinglish(cfg)
+    if name == "remember":
+        return "Yaad rakh liya." if hi else "Got it."
+    if name == "set_reminder":
+        return "Theek hai." if hi else "Okay."
+    if name == "power" and args.get("action") in ("shutdown", "restart"):
+        return quick_reply(cfg, name, args, "")
+    return None
 
 
 def _plain(text: str) -> str:
@@ -78,6 +104,8 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
             return None                       # a question or a problem: the AI should say it
         return {"Moved to the Recycle Bin:": "Recycle Bin mein daal di.", "Moved": "Move kar di.",
                 "Copied": "Copy kar di.", "Renamed": "Naam badal diya.", "Made the folder": "Folder bana diya."}[m.group(1)]
+    if name == "close_app":
+        return "Band kar diya." if hi else "Closed."
     if name == "move_yourself":
         return "Ho gaya." if hi else "Done."
     if name == "click":
@@ -219,6 +247,77 @@ def _clean(text: str, nick: str) -> str:
     return t
 
 
+_AND = re.compile(r"\s*(?:,|\baur\b|\bphir\b|\bfir\b|\band\b|\bthen\b|\buske baad\b)(?:\s*(?:,|aur\b|phir\b|fir\b|then\b|uske baad\b))*\s*")
+
+
+# Every word that asks for something to be done. Too many only cost time, too few would end a
+# request early, so words that merely look like it ("video", "hello") are counted as well.
+_VERB = re.compile(r"\b(?:(?:kar|khol|ja|likh|laga|bana|chala)\w*ke|(?!(?:ko|to|do|so|ho|no|jo|go|who|hello|radio|video|photo|auto|mujhko|tujhko|usko|isko|inko|unko|sabko|"
+                   r"kisko|jisko|zoho|rokko)\b)[a-z]{2,}o|kar|kr|khol|likh|bhej|chala|laga|daal|dal|bana|bata|dikha|suna|rakh|"
+                   r"hata|baja|badal|dhund|dhoond|band|open|close|play|write|type|send|search|make|create|set|turn|start|"
+                   r"stop|run|show|tell|find|delete|move|copy|rename|save|increase|decrease|mute|call|book|kya|kab|kahan|"
+                   r"kaun|kitna|kitne|kitni|kaisa|kaise|what|when|where|who|how)\b")
+_LIGHT = re.compile(r"\b(kar|kr|khol|likh|bhej|chala|laga|daal|dal|bana|bata|dikha|suna|rakh|hata|badal|dhund|dhoond|band|open|"
+                    r"close|play|write|type|send|search|start|stop|delete|move|copy|rename|save|set|mute|call|book) "
+                    r"(karo|kro|kar|kr|do|dena|de|dijiye|kijiye|karna|kar do|kar dena|kr do)\b(?: (?:do|dena|de)\b)?")
+HELPERS = {"press_keys", "wait", "screen_items"}      # steps on the way, not what was asked for
+
+
+def parts(text: str, calls: list | tuple = ()) -> int:
+    """How many things are asked for, rather one too many than one too few. What was typed, sent
+    or searched for in `calls` is content: "call karo" in a message is not a request."""
+    t = _plain(re.sub(r"\((?:heard|a new|speech)[^)]*\)", "", re.sub(r"^\[[^\]]*\]\s*", "", text)))
+    if not t.isascii():
+        return 99                                # cannot be read here: the AI decides
+    for _, args, _ in calls:
+        for k in ("text", "write", "message", "query", "content"):
+            said = str(args.get(k) or "").lower().strip(" .!?")
+            if said:
+                t = re.sub(rf"\b{re.escape(said)}\b", " x ", t)
+    verbs = len(_VERB.findall(_LIGHT.sub("karo", t)))
+    return max(1, verbs, len([p for p in _AND.split(t) if p]))
+
+
+def opening(text: str) -> bool:
+    return bool(re.search(r"\b(khol\w*|open|start|launch|run|chalu|chala\w*|play|dikha\w*|show|lao|switch|jao)\b", _plain(text)))
+
+
+def steps(text: str, cfg: dict) -> list[tuple[str, dict]]:
+    """Everything the request asks for, when each part is a clear everyday command
+    ("youtube kholo aur arijit ke gaane chalao"), else nothing: then the AI does it."""
+    t = _clean(text, cfg.get("nickname", ""))
+    pieces = [re.sub(r"^(?:usme|usmein|us mein|uspe|us par|wahan|vahan)\s+", "", p) for p in _AND.split(t) if p]
+    if 2 <= len(pieces) <= 5 and not _NOT_A_COMMAND.search(t):
+        hits = [instant(p, cfg) if len(p.split()) > 1 else None for p in pieces]
+        # A click needs the page to be there first, and someone who looks at what came of it.
+        if all(hits) and not any(n == "click" for n, _ in hits):
+            for i, (n, a) in enumerate(hits[:-1]):       # the search page opens YouTube anyway
+                site = a.get("name") == "youtube" or a.get("url") == tools._WEB_APPS.get("youtube")
+                if site and not a.get("private") and hits[i + 1][0] == "play_youtube":
+                    if a.get("browser"):
+                        hits[i + 1][1].setdefault("browser", a["browser"])
+                    hits[i] = None
+            return [h for h in hits if h]
+        if any(_VERB.search(p) for p in pieces[:-1]):
+            return []                                    # several jobs, and not all of them clear
+    hit = instant(text, cfg)
+    return [hit] if hit else []
+
+
+def clock(text: str, cfg: dict) -> str | None:
+    """The time and the date need no AI."""
+    t = _clean(text, cfg.get("nickname", ""))
+    now, hi = time.localtime(), _hinglish(cfg)
+    if re.fullmatch(r"(?:kya )?(?:time|samay) (?:kya |kitna )?(?:hua|huwa|ho raha|ho gaya|hai|batao)(?: hai)?|"
+                    r"(?:time|samay) kya|kitne baje(?: hain| hai)?|what(?:'s| is) the time|what time is it", t):
+        h, m = now.tm_hour % 12 or 12, now.tm_min
+        return (f"{h} baj kar {m} minute." if m else f"{h} baje hain.") if hi else f"It's {h}:{m:02d}."
+    if re.fullmatch(r"aaj (?:kya |kaunsi |konsi |ki )?(?:tarikh|tareekh|date)(?: kya)?(?: hai)?|"
+                    r"aaj (?:kaunsa|konsa|kya) din(?: hai)?|what(?:'s| is) the date(?: today)?", t):
+        return time.strftime("%A, %d %B.", now).replace(" 0", " ")
+    return None
+
+
 def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
     """Return (tool, args) for a clear everyday command, else None."""
     t = _clean(text, cfg.get("nickname", ""))
@@ -298,6 +397,15 @@ def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
     if re.fullmatch(r"(lock|lock karo|lock kar do|pc lock karo|computer lock karo|"
                     r"screen lock karo|lock the (pc|computer|screen))", t):
         return "power", {"action": "lock"}
+
+    m = (re.fullmatch(r"(.+?) (?:app )?(?:ko )?(?:band karo|band kar do|band kr do|close karo|close kar do)", t)
+         or re.fullmatch(r"(?:close|quit) (?:the )?(.+)", t))
+    if m:
+        target = tools.app_name(m.group(1).strip())
+        # A site is a tab, and closing the browser for it would close everything else too.
+        if target not in tools._WEB_APPS and (target in _KNOWN or tools.installed(target)):
+            return "close_app", {"name": target}
+        return None
 
     m = (re.match(r"^play\s+(.+)$", t)
          or re.match(r"^(.+?)\s+(?:bajao|play karo|play kro|play kar do)$", t)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core import secret
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 
 
 def base_dir() -> Path:

@@ -273,8 +273,30 @@ def _open_window(n: str, target: str):
 @tool("open_app", "Open any application installed on this computer, or a well-known website, by name (e.g. chrome, "
       "notepad, vs code, spotify, whatsapp, settings, youtube). An app that is already open is brought forward.",
       {"name": _s("App or site name"),
+       "write": _s("Text to write in the app right after opening it (in editors on a new, empty page), or keys for "
+                   "the calculator like 5+5="),
        "new_window": {"type": "boolean", "description": "Only when the user asks for another / a new window"}}, ["name"])
-def open_app(name: str, new_window: bool = False) -> str:
+def open_app(name: str, new_window: bool = False, write: str = "") -> str:
+    out = _open_app(name, new_window)
+    if not write or not out.startswith("Opened"):
+        return out
+    if app_name(name) in _WEB_APPS:
+        return f"Writing failed: {name} is a website. It is open now; click the box, then use type_text."
+    steps = [("type_text", {"text": write})]
+    if app_name(name) in _EDITORS:
+        steps.insert(0, ("press_keys", {"keys": "ctrl+n"}))      # never into a file that is open there
+    for tool_, args in steps:
+        done = execute(tool_, args)
+        if not done.startswith(("Typed", "Pressed")):
+            return f"Writing failed after opening {name}: {done}"
+    return f"{out} The text is written in it."
+
+
+_EDITORS = {"notepad", "notepad++", "word", "microsoft word", "ms word", "wordpad", "vs code", "vscode", "visual studio code",
+            "sublime text"}
+
+
+def _open_app(name: str, new_window: bool = False) -> str:
     global _launch
     n = app_name(name)
     if any(w in n for w in ("incognito", "inprivate", "private window", "private mode")):

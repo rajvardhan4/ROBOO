@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import copy
 import functools
+import itertools
 import json
+import queue
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
@@ -66,6 +69,7 @@ class ProviderError(Exception):
     def __init__(self, msg: str, status: int = 0):
         super().__init__(msg)
         self.status = status
+        self.daily = False           # the quota of the whole day is used up, not that of a minute
 
     @property
     def transient(self) -> bool:
@@ -135,7 +139,9 @@ def _http_error(r: requests.Response) -> ProviderError:
             403: "Is key ko permission nahi hai.",
             404: "Model ya endpoint nahi mila.",
             429: "Quota / rate limit khatam - thodi der baad try karo."}.get(r.status_code, "")
-    return ProviderError(f"HTTP {r.status_code}: {str(msg)[:300]} {hint}".strip(), r.status_code)
+    e = ProviderError(f"HTTP {r.status_code}: {str(msg)[:300]} {hint}".strip(), r.status_code)
+    e.daily = r.status_code == 429 and "PerDay" in r.text
+    return e
 
 
 # Reusing the connection saves the TLS handshake on every step of a turn.
@@ -154,10 +160,115 @@ def _post_retry(url: str, headers: dict, body: dict) -> requests.Response:
             time.sleep(0.5)
 
 
-def _sse(r: requests.Response):
+_pace: dict[str, tuple[float, float]] = {}       # model -> (seconds until it begins to answer, when measured)
+
+_asked: dict[str, float] = {}                    # model -> since when an answer is awaited
+
+
+def _measured(model: str, seconds: float) -> None:
+    old = pace(model)
+    _pace[model] = (seconds if old is None else .5 * old + .5 * seconds, time.time())
+
+
+def pace(model: str) -> float | None:
+    """How fast this model has been in the last minutes; None when that is not known."""
+    s, at = _pace.get(model, (0.0, 0.0))
+    return s if time.time() - at < 300 else None
+
+
+def fastest_first(models: list[str]) -> list[str]:
+    """The first model keeps its place unless another one is clearly faster at the moment."""
+    def speed(m):
+        waiting = time.time() - _asked[m] if m in _asked else 0      # still silent: at least that slow
+        return max(pace(m) or 1.3, waiting) * (.75 if m == models[0] else 1)
+    return sorted(models, key=speed)
+
+
+def _first(tries: list[str], open_: Callable[[str], requests.Response], failed: Callable[[str, ProviderError], None],
+           after: float = 1.5):
+    """Ask the first model; when it is still silent after `after` seconds, or is overloaded, ask the
+    next one as well. The one that starts to answer first wins: servers now and then sit on a
+    single request for many seconds. Returns (model, response, its lines)."""
+    out: queue.Queue = queue.Queue()
+    over = threading.Event()
+
+    def ask(model: str) -> None:
+        t = _asked[model] = time.time()
+        try:
+            r = open_(model)
+            lines = None
+            if r.ok:
+                lines = iter(r.iter_lines())
+                lines = itertools.chain([next(lines, b"")], lines)      # it has begun to answer
+                _measured(model, time.time() - t)
+            if over.is_set():
+                r.close()
+            out.put((model, r, lines))
+        except requests.RequestException as e:
+            out.put((model, ProviderError(f"Network error: {e}", -1), None))
+        except ProviderError as e:
+            out.put((model, e, None))
+        finally:
+            if _asked.get(model) == t:
+                del _asked[model]
+
+    if len(tries) == 1:                          # nobody to race against
+        ask(tries[0])
+    waiting, problem = list(tries[1:]), None
+    running = 1
+    if len(tries) > 1:
+        threading.Thread(target=ask, args=(tries[0],), daemon=True).start()
+    try:
+        while running:
+            try:
+                model, r, lines = out.get(timeout=after if waiting else 75)
+            except queue.Empty:
+                if not waiting:
+                    raise ProviderError("Network error: no answer", -1)
+                threading.Thread(target=ask, args=(waiting.pop(0),), daemon=True).start()
+                running += 1
+                continue
+            running -= 1
+            if lines is not None:
+                return model, r, lines
+            e = r if isinstance(r, ProviderError) else _http_error(r)
+            if model == tries[0]:
+                problem = e
+                if not e.transient or e.status == -1:
+                    raise e
+            if len(tries) > 1 and e.transient and e.status != -1:
+                failed(model, e)
+            problem = problem or e
+            if waiting:
+                threading.Thread(target=ask, args=(waiting.pop(0),), daemon=True).start()
+                running += 1
+        raise problem
+    finally:
+        over.set()
+
+
+def probe(cfg: dict, models: list[str]) -> None:
+    """A one-word question to each model whose pace is not known, so that the first real request
+    already goes to the one that is fast right now, over an open connection."""
+    def ask(m):
+        try:
+            _, r, _ = _first([m], lambda m: _post_retry(
+                f"{_base(cfg)}/models/{m}:streamGenerateContent?alt=sse",
+                {"x-goog-api-key": cfg.get("api_key", ""), "Content-Type": "application/json"},
+                {"contents": [{"role": "user", "parts": [{"text": "ok"}]}],
+                 "generationConfig": {"maxOutputTokens": 5, "thinkingConfig": {"thinkingLevel": "minimal"}}}), lambda *_: None)
+            r.close()
+        except ProviderError:
+            pass                                 # the real request will find out and report it
+    for m in models:
+        if pace(m) is None:
+            threading.Thread(target=ask, args=(m,), daemon=True).start()
+
+
+def _sse(r: requests.Response, lines=None):
     """The JSON objects of a server-sent-event stream."""
     try:
-        for line in r.iter_lines():
+        for line in lines if lines is not None else r.iter_lines():
             if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
                 yield json.loads(line[5:])
     except (requests.RequestException, json.JSONDecodeError) as e:
@@ -213,17 +324,14 @@ def list_models(cfg: dict) -> list[str]:
 
 ToolExec = Callable[[str, dict], str]
 Emit = Callable[[str, dict], None]
-# quick(name, args, result) -> a finished spoken reply, or None. When every tool
-# in a step returns one, the turn ends there instead of asking the model to
-# phrase "done" - one network round trip instead of two for simple actions.
-Quick = Callable[[str, dict, str], "str | None"]
+# quick([(name, args, result), ...]) -> a finished reply when the request is complete with
+# these calls, or None. Then the turn ends there instead of asking the model to phrase
+# "done" - one network round trip instead of two.
+Quick = Callable[[list], "str | None"]
 
 
 def _quick_reply(calls: list[tuple[str, dict, str]], quick: Quick | None) -> str | None:
-    if not quick or not calls:
-        return None
-    replies = [quick(n, a, out) for n, a, out in calls]
-    return " ".join(replies) if all(replies) else None
+    return quick(calls) if quick and calls else None
 
 
 CHANGES = "What you already know about"       # from here on the system prompt changes often
@@ -372,7 +480,6 @@ class AnthropicSession(Session):
 class GeminiSession(Session):
     def __init__(self, cfg, system, tools):
         super().__init__(cfg, system, tools)
-        self.url = f"{_base(cfg)}/models/{self.model}:streamGenerateContent?alt=sse"
         self.headers = {"x-goog-api-key": cfg.get("api_key", ""),
                         "Content-Type": "application/json"}
         self.contents: list = []
@@ -384,18 +491,26 @@ class GeminiSession(Session):
     def turns(self):
         return len(self.contents)
 
-    def _post(self, body, on_text=lambda t: None, on_tool=lambda n, a: None):
+    def _post(self, body, on_text=lambda t: None, on_tool=lambda n, a: None, others=()):
+        """`others`: models that may answer in place of this one when it is slow or busy."""
         if self.think:
             body = {**body, "generationConfig": {"thinkingConfig": {"thinkingLevel": self.think}}}
-        r = _post_retry(self.url, self.headers, body)
-        if r.status_code == 400 and self.think and "think" in r.text.lower():
-            self.think = None                   # model has no thinking levels - drop it
-            body.pop("generationConfig", None)
-            return self._post(body, on_text, on_tool)
-        if not r.ok:
-            raise _http_error(r)
+        tries = [self.model, *others]
+        if self.cfg.get("mode") == "superfast":
+            tries = fastest_first(tries)
+        url = _base(self.cfg) + "/models/{}:streamGenerateContent?alt=sse"
+        try:
+            _, r, lines = _first(tries, lambda m: _post_retry(url.format(m), self.headers, body),
+                                 self.cfg.get("_failed", lambda m, e: None))
+        except ProviderError as e:
+            if e.status == 400 and self.think and "think" in str(e).lower():
+                # Not every model knows every level; without one it thinks long, so go down step by step.
+                self.think = "low" if self.think == "minimal" else None
+                body.pop("generationConfig", None)
+                return self._post(body, on_text, on_tool, others)
+            raise
         parts, reason = [], "empty response"
-        for data in _sse(r):
+        for data in _sse(r, lines):
             reason = (data.get("promptFeedback") or {}).get("blockReason", reason)
             for cand in (data.get("candidates") or [])[:1]:
                 for p in (cand.get("content") or {}).get("parts", []):
@@ -419,7 +534,7 @@ class GeminiSession(Session):
                 body["tools"] = self._tools
             tools = _Tools(execute)
             try:
-                content = self._post(body, on_text, tools.add)
+                content = self._post(body, on_text, tools.add, self.cfg.get("_others", lambda: [])())
             except BaseException:
                 tools.close()
                 raise
@@ -464,7 +579,7 @@ class OpenAISession(Session):
     def turns(self):
         return len(self.messages) - 1
 
-    def _post(self, messages, tools=True, on_text=lambda t: None):
+    def _post(self, messages, tools=True, on_text=lambda t: None, on_tool=lambda c: None):
         body = {"model": self.model, "messages": messages, "stream": True}
         if tools and self._tools_ok and self._tools:
             body["tools"] = self._tools
@@ -475,7 +590,7 @@ class OpenAISession(Session):
             return self._post(messages, False, on_text)
         if not r.ok:
             raise _http_error(r)
-        text, calls = "", {}
+        text, calls, sent = "", {}, 0
         for data in _sse(r):
             for ch in (data.get("choices") or [])[:1]:
                 d = ch.get("delta") or {}
@@ -491,6 +606,11 @@ class OpenAISession(Session):
                     call["id"] = c.get("id") or call["id"]
                     call["function"]["name"] += fn.get("name") or ""
                     call["function"]["arguments"] += fn.get("arguments") or ""
+                    for k in sorted(calls)[sent:-1]:     # a newer one has begun: this one is complete
+                        on_tool(calls[k])
+                        sent += 1
+        for k in sorted(calls)[sent:]:
+            on_tool(calls[k])
         msg = {"role": "assistant", "content": text}
         if calls:
             msg["tool_calls"] = [calls[i] for i in sorted(calls)]
@@ -500,20 +620,24 @@ class OpenAISession(Session):
         self.messages.append({"role": "user", "content": text})
         said = ""
         for _ in range(max_steps):
-            msg = self._post(self.messages, on_text=on_text)
-            self.messages.append(msg)
-            said += msg["content"] + " "
-            done = []
-            for c in msg.get("tool_calls") or []:
-                fn = c["function"]
+            tools = _Tools(lambda n, a: execute(n, a) if isinstance(a, dict) else "Bad arguments: not valid JSON.")
+
+            def start(c):
                 try:
-                    args = json.loads(fn["arguments"] or "{}")
+                    args = json.loads(c["function"]["arguments"] or "{}")
                 except json.JSONDecodeError:
                     args = None
-                out = execute(fn["name"], args) if isinstance(args, dict) \
-                    else "Bad arguments: not valid JSON."
+                tools.add(c["function"]["name"], args)
+            try:
+                msg = self._post(self.messages, on_text=on_text, on_tool=start)
+            except BaseException:
+                tools.close()
+                raise
+            self.messages.append(msg)
+            said += msg["content"] + " "
+            done = [(n, a if isinstance(a, dict) else {}, out) for n, a, out in tools.results()]
+            for c, (_, _, out) in zip(msg.get("tool_calls") or [], done):
                 self.messages.append({"role": "tool", "tool_call_id": c["id"], "content": out})
-                done.append((fn["name"], args if isinstance(args, dict) else {}, out))
             if not done:
                 return said.strip()
             fast = _quick_reply(done, quick)

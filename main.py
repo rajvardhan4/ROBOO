@@ -74,9 +74,10 @@ anything below except the safety rules:
 {memory.rules_prompt()}
 
 Your replies are spoken aloud through a voice, so:
-- When the request was only to DO something and it worked, answer with the single word DONE and nothing else, \
-also before the tool calls. {user} sees the result on the screen and does not want to hear about it. Speak only \
-to answer a question, when something went wrong, or when you need to know something.
+- When the request was only to DO something and the tools have done it, answer with the single word DONE and \
+nothing else. {user} sees the result on the screen and does not want to hear about it. Never answer DONE for \
+something you did not do with a tool, and write no text before a tool call. Speak only to answer a question, when \
+something went wrong, or when you need to know something.
 - When {user} asks whether it is done ("hua kya?"), say so truthfully: "Haan, ho gaya."
 - Be brief: at most about twelve words, one sentence. More only when the user asks for an explanation.
 - NEVER repeat, quote or paraphrase what the user just said, and never announce what you are doing.
@@ -95,18 +96,18 @@ scores, weather, recent events) use web_search or get_weather instead of guessin
 keeping about themselves, save it with remember.
 
 Doing tasks properly:
-- Finish the WHOLE request. "Notepad kholo aur hello likho" means open_app, then type_text - \
+- Finish the WHOLE request. "Notepad kholo aur hello likho" means opening and writing - \
 not just the first step. Keep calling tools until every part is done, then reply once.
 - Be fast. In your FIRST response call every tool that does not need to see an earlier result - they run in \
-the order you list them. "Notepad kholo aur hello likho" = open_app, press_keys(ctrl+n), type_text.
+the order you list them. "Notepad kholo aur hello likho" = open_app(name="notepad", write="hello"), a single call.
 - A long message can hold several jobs: do all of them, in order, then answer once.
 - When {user} wants something kept or changed for the future ("yaad rakhna", "aage se", "never", "aisa mat karna"), \
 call remember with from_now_on=true.
 - A website in a specific browser is one call: open_url with url and browser \
 ("chrome mein gmail kholo" -> open_url(url="mail.google.com", browser="chrome")).
 - Typing tools wait by themselves until a freshly opened app is ready; do not call wait for that.
-- To write NEW text in Notepad, Word or any editor, first press_keys("ctrl+n") so a fresh \
-document opens - these apps reopen old files, and typing into one of those would change it.
+- To write NEW text in Notepad, Word or any editor use open_app with write: it opens a fresh document by \
+itself. If the editor is in front already, press_keys("ctrl+n") before type_text - these apps reopen old files, and typing into one of those would change it.
 - You can work the whole screen, so the user need not touch the computer. To press anything visible, \
 call click with the text on it right away; it finds close matches by itself. Only when you cannot know \
 the text ("pehla video chalao") call screen_items first. "Is page par", "yeh", "wala button" mean what is \
@@ -140,8 +141,9 @@ front now. Carry on there; do not start over.
 - While you work you are a small window that stays on top. "Top left mein chale jao", "bade ho jao" are \
 about that window: move_yourself.
 - A message marked (heard without your name) came from the open microphone during a conversation. Usually it \
-is {user} going on: do it. If it is clearly not meant for you - song lyrics, a video, talk with someone \
-else - answer with the single word SKIP and call no tool.
+is {user} going on, so every question and every request is for you: answer it or do it, also when it was asked \
+before. Only when it is clearly not meant for you - song lyrics, a video, talk with someone else - answer with \
+the single word SKIP and call no tool.
 - If you cannot do something with your tools, say so plainly in one sentence - never pretend.
 - If a step fails, read the error, try one sensible alternative, then report honestly.
 - To search the web in a browser, open_url the results page (https://www.google.com/search?q=...); \
@@ -270,6 +272,7 @@ class Assistant:
         self._catalog: list[str] | None = None     # models this key can use
         self._turn: Turn | None = None
         self._warmed = 0.0
+        self._limited = 0.0                      # the AI's limit per minute was reached: until then
         self._jobs: queue.Queue = queue.Queue()
         self._said = ""                            # the user's own words that count for what is done now
         self._offers: dict[tuple, float] = {}      # what a "haan" would allow, and since when
@@ -341,20 +344,22 @@ class Assistant:
     def _talking(self) -> bool:
         return time.time() < self._talk_until or bool(self.busy and self._turn and self._turn.voice)
 
-    def _catalog_models(self) -> list[str]:
-        if self._catalog is None:
+    def _catalog_models(self, wait: bool = True) -> list[str]:
+        if self._catalog is None and wait:
             try:
                 self._catalog = providers.list_models(self.cfg)
             except Exception:
                 self._catalog = []
-        return self._catalog
+        return self._catalog or []
 
     def warm(self) -> None:
         """Open the connection to the AI before it is needed (at start, and when the
-        mic is tapped), so the first words do not wait for it. Costs no tokens."""
+        mic is tapped), so the first words do not wait for it. Costs next to nothing."""
         if not config.is_configured(self.cfg) or time.time() - self._warmed < 60:
             return
         self._warmed = time.time()
+        if self.cfg.get("mode") == "superfast" and self._others() and time.time() > self._limited:
+            providers.probe(self.cfg, providers.mode(self.cfg)["gemini"])
 
         def job():
             try:
@@ -370,7 +375,9 @@ class Assistant:
         alive = lambda m: m and self._dead.get(m, 0) < now
         needs_list = self.cfg.get("model") in ("auto", "gemini-flash-latest") \
             or self.cfg.get("mode") == "superfast"
-        want = providers.pick_model(self.cfg, self._catalog_models() if needs_list else [], alive)
+        # Gemini's lists are known; only Claude's newest Haiku has to be looked up first.
+        gemini = self.cfg.get("provider") == "gemini"
+        want = providers.pick_model(self.cfg, self._catalog_models(not gemini) if needs_list else [], alive)
         if alive(want):
             return want
         if alive(self.active_model):
@@ -391,13 +398,31 @@ class Assistant:
                 return m
         return None
 
+    def _others(self) -> list[str]:
+        """Models of the same class that may step in at once when the current one is slow or busy."""
+        if self.cfg.get("provider") != "gemini" or self.cfg.get("model") not in ("auto", "gemini-flash-latest"):
+            return []
+        now, cat = time.time(), self._catalog_models(False)
+        return [m for m in providers.mode(self.cfg)["gemini"] if m != (self.session and self.session.model)
+                and self._dead.get(m, 0) < now and (m in cat or not cat)][:2]
+
+    def _failed(self, model: str, e: providers.ProviderError) -> None:
+        """Retired models (404) are skipped for the day; overloaded ones (503) for 30 minutes;
+        rate-limited ones (429 - free keys allow a few calls a minute) for one minute, so a
+        model that is down does not cost every command."""
+        self._dead[model] = time.time() + (3600 if e.daily else {404: 86400, 429: 60}.get(e.status, 1800))
+        if e.status == 429:
+            self._limited = time.time() + 60     # no requests on suspicion for a while
+        print(f"[AI] {model} failed ({e.status})", flush=True)
+
     def _ensure_session(self) -> providers.Session:
         model, md = self._pick_model(), providers.mode(self.cfg)
         if (self.session is None or self.session.turns() > 60 or self.session.model != model
                 or getattr(self.session, "_mode", None) != md["label"]):
             tools.ctx.private = False
             self.session = providers.make_session(
-                {**self.cfg, "model": model, "_think": md["think"], "_effort": md["effort"]},
+                {**self.cfg, "model": model, "_think": md["think"], "_effort": md["effort"],
+                 "_others": self._others, "_failed": self._failed},
                 system_prompt(self.cfg), tools.schemas())
             self.session._mode = md["label"]
             self.emit("model", {"model": model, "mode": self.cfg.get("mode", "fast")})
@@ -424,18 +449,24 @@ class Assistant:
             session = self._ensure_session()
             turn.mark = (session, session.mark())
             md = providers.mode(self.cfg)
-            # Ending the turn right after the first action is only safe for one-step
-            # requests - "notepad kholo aur hello likho" must reach the typing step.
-            # A click made for another goal ("profile wali sheet kholo") is not the end either.
-            pressing = re.search(r"\b(click|dabao|daba|press|tap)\b", hindi.romanise(text).lower())
-            def seen(n, a, o):
-                r = None if n == "click" and not pressing else self._seen(turn, text, n, a, o)
-                turn.quiet = bool(r) and turn.quiet
-                return r
-            quick = seen if md["quick"] and fast.single_step(text) else None
+            pressing = re.search(r"\b(click|dabao|daba|press|tap|switch|minimi[sz]e|maximi[sz]e)\b", hindi.romanise(text).lower())
+            def ask(what):
+                return session.run(what, lambda n, a: self._run_tool(turn, n, a), self.emit, max_steps=md["steps"],
+                                   quick=lambda calls: self._complete(turn, text, calls, md["quick"], bool(pressing)),
+                                   on_text=turn.feed)
             try:
-                return session.run(text, lambda n, a: self._run_tool(turn, n, a), self.emit,
-                                   max_steps=md["steps"], quick=quick, on_text=turn.feed)
+                reply = ask(text)
+                if self._untold(turn, reply):    # looked it up and kept the answer to itself
+                    turn.held = ""
+                    reply = ask("(You have not told the user the answer yet. Say it now in a few words, from the results above.)")
+                elif self._empty(turn, reply):   # "DONE", but it did nothing: once more, plainly
+                    turn.held = ""
+                    reply = ask("(Nothing has been done and nothing was said yet. Do it now with the tools, or answer "
+                                "in a few words.)")
+                    if self._empty(turn, reply):
+                        turn.held = ""
+                        return "Ye nahi ho paya, ek baar phir bolo."
+                return reply
             except providers.ProviderError as e:
                 if turn.cancelled.is_set():
                     raise Cancelled
@@ -457,10 +488,7 @@ class Assistant:
                 if not e.transient:
                     raise
                 failed = session.model
-                # Retired models (404) are skipped for the day; overloaded ones (503) for
-                # 30 minutes; rate-limited ones (429 - free keys allow a few calls a minute)
-                # for one minute, so a model that is down does not cost every command.
-                self._dead[failed] = time.time() + {404: 86400, 429: 60}.get(e.status, 1800)
+                self._failed(failed, e)
                 if turn.tools:
                     return self._summary(turn)
                 nxt = self._next_fallback() if tried < 4 else None
@@ -471,9 +499,42 @@ class Assistant:
                     raise
                 tried += 1
                 self.active_model = nxt
-                print(f"[AI] {failed} failed ({e.status}) - switching to {nxt}", flush=True)
                 self.emit("task", {"name": "model switch", "status": "warn",
                                    "detail": f"{failed} busy ({e.status}) -> {nxt}"})
+
+    @staticmethod
+    def _empty(turn: Turn, reply: str) -> bool:
+        return re.fullmatch(r"[\s.!]*(DONE[\s.!]*)*", reply or "") is not None \
+            and all(n in fast.READ_ONLY for n, _, _ in turn.tools)
+
+    @staticmethod
+    def _said_before(text: str) -> bool:
+        """The same words as a request a moment ago: that is the user again, not the TV."""
+        t = text.lower().strip(" .?!")
+        return any(m["role"] == "user" and difflib.SequenceMatcher(None, t, m["text"].lower().strip(" .?!")).ratio() > .85
+                   for m in history.load()[-12:])
+
+    @staticmethod
+    def _untold(turn: Turn, reply: str) -> bool:
+        return bool(turn.tools) and turn.tools[-1][0] in fast.READ_ONLY - fast.HELPERS and re.fullmatch(
+            r"\W*(?:(?:haan|yes|sir|sab|all|ho gaya|ho gayi|kar diya|kar di|done|hai)\W*)*", (reply or "").lower()) is not None
+
+    def _complete(self, turn: Turn, text: str, calls: list, quick: bool, pressing: bool) -> str | None:
+        """Is the request complete now? Then its (mostly silent) reply, and the AI need not be
+        asked again. Every AI is treated alike: what counts is what was asked for and what was done."""
+        if not quick or not calls or not all(fast.over(*c) for c in calls):
+            return None                          # a problem, or something to look at or to tell
+        # A click made to get somewhere ("profile wali sheet kholo") is not the end: see where it led.
+        if not pressing and any(n in ("click", "window") for n, _, _ in calls):
+            return None
+        done = [n for n, _, _ in turn.tools if n not in fast.HELPERS and n not in fast.READ_ONLY]
+        done += ["type_text" for n, a, _ in turn.tools if n == "open_app" and a.get("write")]
+        if len(done) < fast.parts(text, turn.tools) or (set(done) <= {"open_app"} and not fast.opening(text)):
+            return None
+        cfg = self._tongue(text)
+        say = list(dict.fromkeys(filter(None, (fast.aloud(cfg, n, a) for n, a, _ in turn.tools))))
+        turn.quiet = not say
+        return " ".join(say) or (fast.quick_reply(cfg, *calls[0]) if len(calls) == 1 else None) or "Ho gaya."
 
     def _seen(self, turn: Turn, text: str, name: str, args: dict, out: str) -> str | None:
         """The short answer to a simple action. It is only written: the user sees the result."""
@@ -499,10 +560,18 @@ class Assistant:
         m = fast.mode_command(text)
         if m:
             return self.set_mode(m)
-        hit = fast.instant(text, self.cfg)
-        if not hit or memory.concerned(text, hit[0]):    # a standing instruction may change what to do
+        now = fast.clock(text, self._tongue(text))
+        if now:
+            return now
+        steps = fast.steps(text, self.cfg)
+        # a standing instruction may change what to do
+        if not steps or any(memory.concerned(text, n) for n, _ in steps):
             return None
-        name, args = hit
+        for name, args in steps[:-1]:
+            out = self._run_tool(turn, name, args)
+            if fast.failed(out):
+                return f"Poora nahi hua: {out[:160]}"
+        name, args = steps[-1]
         out = self._run_tool(turn, name, args)
         if name == "click" and "not found" in out:
             turn.tools = []                      # nothing happened: the AI can work out what is meant
@@ -550,6 +619,7 @@ class Assistant:
         self.listener.auto = bool(self.cfg.get("auto_listen"))
         self.pill_prefs()
         self._warmed = 0.0
+        self._limited = 0.0                      # the AI's limit per minute was reached: until then
         self.warm()
         self.warm_voice(common=True)
 
@@ -596,7 +666,7 @@ class Assistant:
     def _is_quick(self, text: str) -> bool:
         """A complete everyday command: no need to wait whether more comes."""
         nick = self.cfg.get("nickname", "")
-        return bool(fast.instant(text, self.cfg)) or fast.asks_done(text, nick) or fast.stop_command(text, nick)
+        return bool(fast.steps(text, self.cfg) or fast.clock(text, self.cfg)) or fast.asks_done(text, nick) or fast.stop_command(text, nick)
 
     def _for_me(self, text: str, pressed: bool, others: list | tuple) -> tuple[str, str] | None:
         """(request, "voice" or "open"), or None when it is not meant for ROBOO. The mic may be
@@ -617,6 +687,8 @@ class Assistant:
         the sentence is really over (`gate`), and if the user goes on, this is thrown away."""
         dropped = self._drop_early()
         nick = self.cfg.get("nickname", "")
+        if time.time() < self._limited and not fast.steps(text, self.cfg):
+            return                               # the AI has a limit per minute: ask only once it is certain
         if self.barged or (self.busy and not dropped) or not config.is_configured(self.cfg) or (
                 not pressed and self._own_echo(text)) or fast.sleep_command(text, nick) or fast.mode_command(text):
             return
@@ -887,6 +959,7 @@ class Assistant:
                     or "Pehle setup complete karo - API key aur nickname daalo."
             if not reply:
                 stamp = time.strftime("%A %d %B %Y, %I:%M %p")
+                turn.open = turn.open and not self._said_before(text)
                 heard = "(heard without your name) " if turn.open else ""
                 if turn.fresh:
                     heard = "(a new conversation starts) " + heard
