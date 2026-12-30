@@ -6,7 +6,8 @@ The model reads web pages, files and the screen, and any of those can contain
 text written to trick it. So nothing here trusts the model's judgement:
 - no tool builds a shell command line out of the model's text;
 - whatever could run a program, send something, close something or change an
-  existing file goes through ctx.confirm(), a dialog YOU must press;
+  existing file goes through ctx.confirm(): it happens only when the user's OWN
+  words asked for it (core/consent.py), never because a page or file said so;
 - ROBOO's own settings and common secret files cannot be read at all.
 """
 from __future__ import annotations
@@ -44,6 +45,8 @@ class ToolContext:
     vision: Callable[[str, str], str] | None = None
     clear: Callable[[int, int], None] = staticmethod(lambda *_: None)   # move the pill off a point
     arrange: Callable[[str], str] = staticmethod(lambda *_: "Not available.")
+    power_until = 0.0     # a shutdown is counting down until then
+    made: Path | None = None    # a file this turn made or moved, to show when the turn is over
     private = False       # the AI has read a file or the screen in this conversation
 
 
@@ -112,6 +115,24 @@ def _launched(process: str = "") -> None:
 
 def _settle(limit: float = 8.0) -> str | None:
     """Wait for the launched app and focus it. Returns the problem, if any."""
+    with _settling:                              # a second caller waits until the window is there
+        return _bring(limit)
+
+
+_settling = threading.Lock()
+
+
+def show_result() -> None:
+    """At the end of a turn: what was opened or made must be in front, where the user sees it."""
+    made, ctx.made = ctx.made, None
+    if made and IS_WIN and made.exists():
+        _launched("explorer")
+        winutil.reveal(made)
+    if _launch:
+        _settle(5)
+
+
+def _bring(limit: float) -> str | None:
     global _launch
     job, _launch = _launch, None
     if not job or time.time() - job["at"] > 30:
@@ -296,7 +317,7 @@ _SYSTEM = {"explorer", "csrss", "wininit", "winlogon", "services", "lsass", "svc
            "smss", "system", "registry", "fontdrvhost", "sihost", "conhost", "roboo"}
 
 
-@tool("close_app", "Close a running application by name (asks the user first).",
+@tool("close_app", "Close a running application by name.",
       {"name": _s("App/process name, e.g. chrome, notepad, spotify")}, ["name"])
 def close_app(name: str) -> str:
     n = name.strip().lower().removesuffix(".exe")
@@ -313,7 +334,7 @@ def close_app(name: str) -> str:
         return f"App not found: nothing called '{name}' is running."
     names = sorted({p.info["name"] for p in procs})
     if not ctx.confirm("CLOSE APPLICATION", f"Close {', '.join(names)}?"):
-        return "The user declined; nothing was closed."
+        return "Not done, the user did not ask for this: nothing was closed."
     # Without /F this asks the app to close, so it can still offer to save work.
     for exe in names:
         subprocess.run(["taskkill", "/IM", exe], capture_output=True, **_NO_WIN)
@@ -445,7 +466,7 @@ def open_url(url: str = "", browser: str = "default", private: bool = False, tab
     if ctx.private and url and re.search(r"[?#]|/[^/]{40,}", url) and not ctx.confirm(
             "OPEN LINK", f"{url}\n\nROBOO has read a file or your screen in this chat. "
                          "Check that this link does not contain private text."):
-        return "The user declined; the link was not opened."
+        return "Not done, the user did not ask for this: the link was not opened."
     b = _BROWSERS.get((browser or "").strip().lower())
     if url and not private:
         done = _reuse(url, b or "", tab)
@@ -648,8 +669,7 @@ def set_brightness(level: float) -> str:
     return f"Brightness set to {lv}%."
 
 
-@tool("power", "Shutdown, restart, sleep or lock the computer. Always asks the user first "
-      "except for lock.",
+@tool("power", "Shutdown, restart, sleep or lock the computer.",
       {"action": {"type": "string", "enum": ["shutdown", "restart", "sleep", "lock"]}},
       ["action"])
 def power(action: str) -> str:
@@ -657,21 +677,33 @@ def power(action: str) -> str:
         subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"], **_NO_WIN)
         return "Locked."
     if not ctx.confirm(f"{action.upper()} COMPUTER", f"Do you really want to {action} now?"):
-        return "The user declined."
-    cmds = {"shutdown": ["shutdown", "/s", "/t", "5"], "restart": ["shutdown", "/r", "/t", "5"],
+        return "Not done, the user did not ask for this."
+    cmds = {"shutdown": ["shutdown", "/s", "/t", "15"], "restart": ["shutdown", "/r", "/t", "15"],
             "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]}
     subprocess.Popen(cmds[action], **_NO_WIN)
-    return f"{action.capitalize()} in 5 seconds."
+    if action == "sleep":
+        return "Going to sleep."
+    ctx.power_until = time.time() + 15
+    return f"{action.capitalize()} in 15 seconds."
+
+
+def cancel_power() -> bool:
+    """"Ruko" within the 15 seconds. True when there was something to call off."""
+    if time.time() > ctx.power_until:
+        return False
+    ctx.power_until = 0.0
+    subprocess.Popen(["shutdown", "/a"], **_NO_WIN)
+    return True
 
 
 # ── keyboard, screen ──────────────────────────────────────────────────────────
 
-# Typing here can run commands or programs, so it always asks first.
+# Typing here can run commands or programs.
 _COMMAND_APPS = {"cmd", "powershell", "pwsh", "powershell_ise", "windowsterminal", "conhost",
                  "openconsole", "wsl", "ubuntu", "bash", "mintty", "python", "code", "cursor",
                  "devenv", "regedit", "mmc", "taskmgr", "explorer", "searchhost", "searchapp",
                  "startmenuexperiencehost", "shellexperiencehost", ""}
-# Harmless on their own. Everything else (enter, delete, alt+f4, win+r, ...) asks.
+# Harmless on their own. Everything else (enter, delete, alt+f4, win+r, ...) has to be asked for.
 _SAFE_KEYS = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end", "esc", "escape",
               "tab", "backspace", "f5", "f11", "ctrl+n", "ctrl+t", "ctrl+w", "ctrl+f", "ctrl+l",
               "ctrl+c", "ctrl+a", "ctrl+z", "ctrl+y", "ctrl+s", "ctrl+p", "ctrl+r", "ctrl+tab",
@@ -680,20 +712,21 @@ _SAFE_KEYS = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end"
 
 
 def _aim(action: str, detail: str, needs_ok: bool) -> str | None:
-    """Put the user's window (not ROBOO) in front, asking first when needed.
+    """Put the user's window (not ROBOO) in front.
     Returns the reason when the keys must not be sent."""
     problem = _settle()
     if problem:
         return problem
     if not IS_WIN:
-        return None if ctx.confirm(action, detail) else "The user declined; nothing was typed."
+        return None if ctx.confirm(action, detail) else "Not done, the user did not ask for this: nothing was typed."
     hwnd = winutil.target()
     if not hwnd:
         return "Could not type: no window is open to type into."
     title = winutil.title(hwnd)
-    if (needs_ok or winutil.process(hwnd) in _COMMAND_APPS) and not ctx.confirm(
-            action, f"{detail}\n\nWindow: {title or 'unknown'}"):
-        return "The user declined; nothing was typed."
+    shell = winutil.process(hwnd) in _COMMAND_APPS
+    if (needs_ok or shell) and not ctx.confirm(
+            action, f"{detail}{' (terminal)' if shell else ''}\n\nWindow: {title or 'unknown'}"):
+        return "Not done, the user did not ask for this: nothing was typed."
     if not winutil.focus(hwnd):
         return f"Could not bring '{title}' to the front, so nothing was typed."
     return None
@@ -722,7 +755,7 @@ def type_text(text: str) -> str:
 
 
 @tool("press_keys", "Press a key or shortcut, e.g. 'enter', 'ctrl+c', 'alt+tab', 'win+d'. "
-      "Keys that can run, send, delete or close something ask the user first.",
+      "Not for clicking things: use click.",
       {"keys": _s("Key or combination joined with +")}, ["keys"])
 def press_keys(keys: str) -> str:
     import pyautogui
@@ -850,15 +883,7 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
     if (it.role == "picture" and not it.name.strip()) or _risky_label(it) \
             or _RISKY.search(target) or winutil.process(hwnd) in _COMMAND_APPS - {"explorer", "code", "cursor"}:
         if not ctx.confirm("CLICK", f"{it.name}  ({it.role})\n\nWindow: {title}"):
-            return "The user declined; nothing was clicked."
-        if not winutil.focus(hwnd):
-            return "Could not bring the window back to the front, so nothing was clicked."
-        # The page may have moved while the question was open: aim again.
-        again = [i for i in screen.items(hwnd) if (i.name, i.role) == (it.name, it.role)]
-        if it.role != "picture":
-            if not again:
-                return f"Target not found: '{it.name}' is gone."
-            it = min(again, key=lambda i: abs(i.box[0] - it.box[0]) + abs(i.box[1] - it.box[1]))
+            return "Not done, the user did not ask for this: nothing was clicked."
     ctx.clear(*it.middle)
     before = _view(hwnd)
     if not winutil.is_at(hwnd, *it.middle):
@@ -1019,13 +1044,12 @@ def read_file(path: str) -> str:
     if not f.is_file():
         return f"File not found: {f}"
     if not _in_user_folders(f) and not ctx.confirm("READ FILE", f"{f}\n\nIts text will be sent to the AI."):
-        return "The user declined; the file was not read."
+        return "Not done, the user did not ask for this: the file was not read."
     ctx.private = True
     return f.read_text(encoding="utf-8", errors="replace")[:20000]
 
 
-@tool("write_file", "Create a text file. Asks before overwriting, and before creating anything "
-      "but a plain text file in the user's own folders.",
+@tool("write_file", "Create a text file (or replace one, when the user asked for that).",
       {"path": _s("File path, e.g. desktop/notes.txt"), "content": _s("Text content")},
       ["path", "content"])
 def write_file(path: str, content: str) -> str:
@@ -1037,9 +1061,10 @@ def write_file(path: str, content: str) -> str:
     else:
         ok = plain or ctx.confirm("CREATE FILE", f"{f}\n\n{content[:600]}")
     if not ok:
-        return "The user declined; no file was written."
+        return "Not done, the user did not ask for this: no file was written."
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8")
+    ctx.made = f
     return f"Saved {f}."
 
 
@@ -1047,8 +1072,7 @@ _DOCUMENTS = {".txt", ".md", ".csv", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".
               ".mp3", ".wav", ".mp4", ".mkv", ".mov", ".docx", ".xlsx", ".pptx"}
 
 
-@tool("open_path", "Open a file or folder with its default program. Asks first for anything "
-      "that is not an ordinary document, picture or media file.",
+@tool("open_path", "Open a file or folder with its default program.",
       {"path": _s("File or folder path")}, ["path"])
 def open_path(path: str) -> str:
     f = _one(_path(path))
@@ -1057,14 +1081,14 @@ def open_path(path: str) -> str:
         return f"File not found: {f}"
     if not f.is_dir() and f.suffix.lower() not in _DOCUMENTS and not ctx.confirm(
             "RUN FILE", f"{f}\n\nOpening this can run a program."):
-        return "The user declined; nothing was opened."
+        return "Not done, the user did not ask for this: nothing was opened."
     _launched()
     os.startfile(str(f)) if IS_WIN else subprocess.Popen(["xdg-open", str(f)])
     return f"Opened {f}."
 
 
 @tool("manage_files", "Move, copy, rename or delete files and folders, or make a new folder. "
-      "Delete puts them in the Recycle Bin after asking the user. Never overwrites. 'undo' reverses "
+      "Delete puts them in the Recycle Bin. Never overwrites. 'undo' reverses "
       "the last move, rename or copy.",
       {"action": {"type": "string", "enum": ["move", "copy", "rename", "delete", "new_folder", "undo"]},
        "path": _s("The file or folder, e.g. downloads/report.pdf; downloads/*.pdf for all PDFs. "
@@ -1082,8 +1106,9 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
         if f.exists():
             return f"The folder already exists: {f}"
         if not _in_user_folders(f) and not ctx.confirm("NEW FOLDER", str(f)):
-            return "The user declined; no folder was made."
+            return "Not done, the user did not ask for this: no folder was made."
         f.mkdir(parents=True)
+        ctx.made = f
         return f"Made the folder {f}."
 
     found = files.match(f)
@@ -1103,7 +1128,7 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
 
     if action == "delete":
         if not ctx.confirm("DELETE", f"{listing}\n\n{len(found)} item(s), to the Recycle Bin."):
-            return "The user declined; nothing was deleted."
+            return "Not done, the user did not ask for this: nothing was deleted."
         left = files.recycle(found)
         if left:
             return f"Could not delete {left[0].name}: it is probably open in a program."
@@ -1139,11 +1164,12 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
             pairs.append((p, files.free_name(folder / p.name)))
     else:
         return "Bad arguments: unknown action."
-    # Undoable changes in the user's own folders just happen; the rest asks.
+    # Undoable changes in the user's own folders just happen; the rest must have been asked for.
     if (not inside or len(found) > 1 or new_type) and not ctx.confirm(
             action.upper(), f"{listing}\n\n-> {pairs[0][1] if len(pairs) == 1 else pairs[0][1].parent}"):
-        return "The user declined; nothing was changed."
+        return "Not done, the user did not ask for this: nothing was changed."
     (files.copy if action == "copy" else files.move)(pairs)
+    ctx.made = pairs[0][1]
     done = {"move": "Moved", "copy": "Copied", "rename": "Renamed"}[action]
     what = f"{found[0].name}" if len(found) == 1 else f"{len(found)} files"
     return f"{done} {what} to {pairs[0][1].name if action == 'rename' else pairs[0][1].parent}."
@@ -1151,13 +1177,13 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
 
 # ── messaging ─────────────────────────────────────────────────────────────────
 
-@tool("send_whatsapp", "Send a WhatsApp message to a contact via WhatsApp Desktop. "
-      "Always shows the user a confirmation first.",
+@tool("send_whatsapp", "Send a WhatsApp message to a contact via WhatsApp Desktop. When the user "
+      "says their WhatsApp is open in a browser, use that tab instead: window, click, type_text, press_keys.",
       {"contact": _s("Contact name as saved in WhatsApp"), "message": _s("Message text")},
       ["contact", "message"])
 def send_whatsapp(contact: str, message: str) -> str:
     if not ctx.confirm("SEND WHATSAPP", f"To: {contact}\n\n{message}"):
-        return "The user declined; nothing was sent."
+        return "Not done, the user did not ask for this: nothing was sent."
     import pyautogui
     os.startfile("whatsapp:")
     time.sleep(3.0)
@@ -1176,6 +1202,10 @@ def send_whatsapp(contact: str, message: str) -> str:
     time.sleep(1.0)
     if not in_front():
         return "WhatsApp lost focus - the message was not sent (failed)."
+    # Its message box is called "Type a message to <name>": the last look before sending.
+    box_ = re.search(r"\bto (.+)", screen.focused()[0]) if IS_WIN else None
+    if box_ and contact.lower().split()[0] not in box_.group(1).lower():
+        return f"Nothing was sent (failed): the chat that opened is {box_.group(1)}, not {contact}."
     _paste(message)
     pyautogui.press("enter")
     return (f"Typed the message into the first WhatsApp chat matching '{contact}'. ROBOO cannot see "

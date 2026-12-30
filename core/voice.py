@@ -69,7 +69,7 @@ def split_sentences(text: str, max_parts: int = 4) -> list[str]:
 HINDI = re.compile(r"[\u0900-\u097F]")
 _FEMALE = ("en-IN-NeerjaNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural")
 # Said all the time: voiced once in advance, so they play without any wait.
-COMMON = ("Ho gaya.", "Khol diya.", "Chala diya.", "Done.", "It's open.", "Playing.", "Ek second.", "Rok diya.")
+COMMON = ("Haan, ho gaya.", "Haan.", "Theek hai.", "Yaad rakh liya.", "Ek second.")
 
 
 _SISTER = {"en-IN-PrabhatNeural": "hi-IN-MadhurNeural", "hi-IN-MadhurNeural": "en-IN-PrabhatNeural",
@@ -100,9 +100,10 @@ class _Line:
             '"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},'
             '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n')
 
-    async def _close(self) -> None:
-        ws, session, self.ws, self.session = self.ws, self.session, None, None
-        for x in (ws, session):
+    async def _close(self, old: tuple = ()) -> None:
+        if not old:
+            old, self.ws, self.session = (self.ws, self.session), None, None
+        for x in old:
             if x is not None:
                 try:
                     await asyncio.wait_for(x.close(), 1)
@@ -115,16 +116,18 @@ class _Line:
         from edge_tts import communicate as c
         if self.ws is None or self.ws.closed:
             await self._open()
-        cfg = edge_tts.Communicate("x", name).tts_config
+        cfg = edge_tts.Communicate("x", name, rate="+8%").tts_config
+        request = c.connect_id()
         await self.ws.send_str(c.ssml_headers_plus_data(
-            c.connect_id(), c.date_to_string(), c.mkssml(cfg, c.escape(c.remove_incompatible_characters(text)))))
+            request, c.date_to_string(), c.mkssml(cfg, c.escape(c.remove_incompatible_characters(text)))))
         out = bytearray()
         async for m in self.ws:
             if m.type == aiohttp.WSMsgType.BINARY:
                 n = int.from_bytes(m.data[:2], "big") + 2       # header length, header, sound
-                if b"Path:audio" in m.data[:n]:
+                # Only the answer to this request: sound of a sentence given up earlier may still arrive.
+                if b"Path:audio" in m.data[:n] and request.encode() in m.data[:n]:
                     out += m.data[n:]
-            elif m.type == aiohttp.WSMsgType.TEXT and "Path:turn.end" in m.data:
+            elif m.type == aiohttp.WSMsgType.TEXT and "Path:turn.end" in m.data and request in m.data:
                 break
         if not out:
             raise ConnectionError("no sound came back")
@@ -135,6 +138,8 @@ class _Line:
             try:
                 return await self._once(text, name)
             except BaseException:                # also when the other line was quicker
+                old, self.ws, self.session = (self.ws, self.session), None, None
+                asyncio.ensure_future(self._close(old))    # nobody else may read what is left in it
                 asyncio.ensure_future(self._again())
                 raise
 
@@ -142,7 +147,8 @@ class _Line:
         """A line that hung is replaced at once, so it is ready for the next sentence."""
         async with self.lock:
             try:
-                await asyncio.wait_for(self._open(), 5)
+                if self.ws is None or self.ws.closed:
+                    await asyncio.wait_for(self._open(), 5)
             except Exception:
                 await self._close()
 
@@ -205,29 +211,34 @@ def _get_speaker() -> _Speaker:
     return _speaker
 
 
-def _neural(text: str, voice: str) -> str:
-    """The voice that can say this text, in the chosen gender."""
+def _neural(text: str, voice: str, hinglish: bool = False) -> str:
+    """The voice that says this text best, in the chosen gender: Hindi and Hinglish sound
+    right only in a Hindi voice, which reads Roman letters just as well."""
     female = voice in _FEMALE or "Swara" in voice
     # An English voice returns no sound at all for Devanagari.
-    if HINDI.search(text) and not voice.startswith("hi-"):
+    if (hinglish or HINDI.search(text)) and not voice.startswith("hi-"):
         return "hi-IN-SwaraNeural" if female else "hi-IN-MadhurNeural"
     return {"en-IN-NeerjaNeural": "en-IN-NeerjaExpressiveNeural"}.get(voice, voice)
 
 
-def synthesize(text: str, voice: str) -> str | None:
+def is_female(voice: str) -> bool:
+    return voice in _FEMALE or "Swara" in voice
+
+
+def synthesize(text: str, voice: str, hinglish: bool = False) -> str | None:
     """Base64 MP3 of `text` in a human-sounding voice. None when the service cannot be
     reached: then the page uses the PC's own voice."""
     text = clean_for_speech(text)
     if not text:
         return None
     try:
-        return base64.b64encode(_get_speaker().say(text, _neural(text, voice))).decode()
+        return base64.b64encode(_get_speaker().say(text, _neural(text, voice, hinglish))).decode()
     except Exception as e:
         print(f"[TTS] {type(e).__name__} {str(e)[:80]}", flush=True)
         return None
 
 
-def warm_voice(voice: str, common: bool = False) -> None:
+def warm_voice(voice: str, common: bool = False, hinglish: bool = False) -> None:
     """Have the connection ready before the first word is needed. Returns at once."""
     sp = _get_speaker()
     if not common and time.time() - sp.used < 8:
@@ -237,7 +248,7 @@ def warm_voice(voice: str, common: bool = False) -> None:
     def job():
         try:
             for t in COMMON if common else ("Hmm.",):
-                name = _neural(t, voice)
+                name = _neural(t, voice, hinglish)
                 if not common:
                     sp.cache.pop((name, t), None)
                 sp.say(t, name)
@@ -303,9 +314,13 @@ class Listener:
     def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str, bool, list], None],
                  on_state: Callable[[str], None], on_error: Callable[[str], None],
                  on_start: Callable[[], None] = lambda: None,
-                 is_quick: Callable[[str], bool] = lambda t: False):
+                 is_quick: Callable[[str], bool] = lambda t: False,
+                 on_early: Callable[[str, bool, list], None] = lambda t, p, o: None,
+                 on_nothing: Callable[[], None] = lambda: None):
         self.on_level, self.on_text, self.on_state = on_level, on_text, on_state
         self.on_error, self.on_start, self.is_quick = on_error, on_start, is_quick
+        self.on_early, self.on_nothing = on_early, on_nothing
+        self._seed: list[bytes] | None = None    # the user spoke over ROBOO: how it began
         self.language = "en-IN"
         self.auto = False        # capture every utterance
         self.armed = False       # capture the next utterance only
@@ -329,6 +344,14 @@ class Listener:
         if self.paused:
             self.deaf_until = time.time() + .25
         self.paused = False
+
+    def take_over(self, sound: bytes) -> None:
+        """The user talks over ROBOO. `sound`: the last moments, without ROBOO's own voice."""
+        size = BLOCK * 2
+        if not self.auto:
+            self.arm()
+        self._seed = [sound[i:i + size] for i in range(0, len(sound) - size + 1, size)]
+        self.speaking, self.deaf_until, self.paused = True, 0.0, False
 
     # -- device ------------------------------------------------------------
     def _candidates(self):
@@ -381,8 +404,8 @@ class Listener:
 
     # -- VAD loop ----------------------------------------------------------
     PAUSE = 6            # blocks of silence (0.3 s) after which the sentence may be over: ask for the text
-    QUICK = 9            # 0.45 s: over, when it is a complete everyday command ("volume 50")
-    SETTLED = 16         # 0.8 s: over
+    QUICK = 7            # 0.35 s: over, when it is a complete everyday command ("volume 50")
+    SETTLED = 14         # 0.7 s: over
     THINKING = 32        # 1.6 s: over although it ends in "aur"
     PIECE = 70           # 3.5 s: from here on a pause closes the piece, so that it is never sent twice
     LONGEST_PIECE = 260  # 13 s, about what the recogniser takes at once
@@ -396,6 +419,7 @@ class Listener:
         done: list[_Hearing] = []                # finished pieces of a long sentence
         hearing: _Hearing | None = None
         asked = False                            # the recogniser was told that the piece is over
+        told: _Hearing | None = None             # whose text the assistant already knows
         total, need = 0, 0
         last_level, last_sent = 0.0, 0.0
         while True:
@@ -417,7 +441,10 @@ class Listener:
             if not (self.auto or self.armed) or self.paused or time.time() < self.deaf_until:
                 if hearing and not asked:
                     hearing.finish()
-                floor = 0.95 * floor + 0.05 * rms
+                if self.paused:
+                    recent = []                         # that is ROBOO's own voice, not the room
+                else:
+                    floor = 0.95 * floor + 0.05 * rms
                 hearing, frames, pre, done, loud, self.speaking = None, [], [], [], 0, False
                 continue
 
@@ -427,6 +454,9 @@ class Listener:
                     loud += 1
                 else:
                     loud, floor = 0, 0.97 * floor + 0.03 * rms
+                seed, self._seed = self._seed, None
+                if seed:
+                    pre, loud = seed + [raw], 2
                 if loud >= 2:                           # not just a click of the mouse
                     frames, silence, asked, peak = list(pre), 0, False, rms
                     done, total, need, self.speaking = [], 0, self.SETTLED, True
@@ -468,6 +498,10 @@ class Listener:
             ready = all(h.texts is not None or h.failed for h in pieces)
             if ready:
                 best = " ".join(h.texts[0] for h in pieces if h.texts)
+                if told is not hearing and best and not _UNFINISHED.search(best) and not (
+                        len(pieces) == 1 and self.is_quick(best)):
+                    told = hearing                      # the AI can start thinking during the pause
+                    self.on_early(best, self.armed, self._others(pieces, best))
                 need = (self.THINKING if _UNFINISHED.search(best) else
                         self.QUICK if len(pieces) == 1 and best and self.is_quick(best) else self.SETTLED)
             if silence == self.SETTLED:
@@ -480,6 +514,11 @@ class Listener:
             self.speaking = False
             threading.Thread(target=self._deliver, args=(pieces, pressed), daemon=True).start()
 
+    @staticmethod
+    def _others(pieces: list[_Hearing], text: str) -> list[str]:
+        """Other readings help with a short, unclear command; with a long text they only cost time."""
+        return pieces[0].texts[1:] if len(pieces) == 1 and len(text) < 80 else []
+
     def _deliver(self, pieces: list[_Hearing], pressed: bool):
         """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""
         try:
@@ -487,11 +526,10 @@ class Listener:
                 if h.failed:
                     h.texts = self._again(h.audio)
             text = " ".join(h.texts[0] for h in pieces if h.texts)
-            # Other readings help with a short, unclear command; with a long text they only cost time.
-            others = pieces[0].texts[1:] if len(pieces) == 1 and len(text) < 80 else []
             if text:
-                self.on_text(text, pressed, others)
+                self.on_text(text, pressed, self._others(pieces, text))
             else:
+                self.on_nothing()
                 self.on_state("LISTENING" if self.auto else "IDLE")
         finally:
             self._delivering -= 1

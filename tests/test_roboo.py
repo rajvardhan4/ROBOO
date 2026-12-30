@@ -17,7 +17,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import dock, fast, hindi, history, providers, reminders, screen, tools  # noqa: E402
+from core import consent, dock, fast, hindi, history, providers, reminders, screen, tools  # noqa: E402
 
 CFG = {"nickname": "Nova", "language": "hi-IN"}
 KEY = "sk-test-1234567890abcdef"
@@ -136,14 +136,14 @@ class Tools(unittest.TestCase):
         self.assertIn("Saved", tools.execute("write_file", {"path": "desktop/a.txt", "content": "x"}))
         self.assertEqual(self.asked, [])
         for p in ("desktop/a.txt", "desktop/run.bat", "desktop/../x.txt", str(ROOT / "y.txt")):
-            self.assertIn("declined", tools.execute("write_file", {"path": p, "content": "x"}), p)
+            self.assertIn("Not done", tools.execute("write_file", {"path": p, "content": "x"}), p)
         self.assertEqual(self.asked, ["OVERWRITE FILE"] + ["CREATE FILE"] * 3)
 
     def test_running_a_file_asks(self):
         f = self.home / "downloads/setup.exe"
         f.parent.mkdir(exist_ok=True)
         f.write_text("x")
-        self.assertIn("declined", tools.execute("open_path", {"path": "downloads/setup.exe"}))
+        self.assertIn("Not done", tools.execute("open_path", {"path": "downloads/setup.exe"}))
         self.startfile.assert_not_called()
 
     def _files(self):
@@ -190,10 +190,10 @@ class Tools(unittest.TestCase):
     def test_risky_file_changes_ask(self):
         d, _, run = self._files()
         with mock.patch.object(tools.files, "recycle") as bin_:
-            self.assertIn("declined", run(action="delete", path="downloads/a.txt"))
-            self.assertIn("declined", run(action="move", path="downloads/*.txt", to="documents"))
-            self.assertIn("declined", run(action="rename", path="downloads/a.txt", to="a.bat"))
-            self.assertIn("declined", run(action="move", path="downloads/a.txt", to=str(ROOT / "elsewhere")))
+            self.assertIn("Not done", run(action="delete", path="downloads/a.txt"))
+            self.assertIn("Not done", run(action="move", path="downloads/*.txt", to="documents"))
+            self.assertIn("Not done", run(action="rename", path="downloads/a.txt", to="a.bat"))
+            self.assertIn("Not done", run(action="move", path="downloads/a.txt", to=str(ROOT / "elsewhere")))
             bin_.assert_not_called()
         self.assertEqual(self.asked, ["DELETE", "MOVE", "RENAME", "MOVE"])
         self.assertEqual(len(list(d.iterdir())), 5)
@@ -224,7 +224,7 @@ class Tools(unittest.TestCase):
     def test_risky_keys_ask(self):
         for k in ("win+r", "enter", "alt+f4", "delete", "ctrl+enter", "win", "shift+delete"):
             out, sent = self._keys("notepad", ("press_keys", {"keys": k}))
-            self.assertIn("declined", out, k)
+            self.assertIn("Not done", out, k)
             self.assertFalse(sent, k)
         self.asked.clear()
         for k in ("ctrl+n", "ctrl+t", "down", "ctrl++"):
@@ -293,7 +293,7 @@ class Tools(unittest.TestCase):
             ["Spotify.exe", "WhatsApp.Root.exe", "WindowsTerminal.exe", "explorer.exe"], 9000)]
         with mock.patch.object(tools.psutil, "process_iter", lambda *_: procs):
             for name in ("spotify", "whatsapp", "terminal"):
-                self.assertIn("declined", tools.execute("close_app", {"name": name}), name)
+                self.assertIn("Not done", tools.execute("close_app", {"name": name}), name)
             for name in ("e", "", "explorer"):
                 self.assertIn("not found", tools.execute("close_app", {"name": name}), name)
 
@@ -303,7 +303,7 @@ class Tools(unittest.TestCase):
 
     def test_long_link_after_private_read_asks(self):
         tools.ctx.private = True
-        self.assertIn("declined", tools.execute("open_url", {"url": "https://a.com/?d=mytext"}))
+        self.assertIn("Not done", tools.execute("open_url", {"url": "https://a.com/?d=mytext"}))
         self.assertIn("Opened", tools.execute("open_url", {"url": "https://a.com"}))
 
 
@@ -558,38 +558,137 @@ class Turns(unittest.TestCase):
         # request, live text, final text - live text after the final one would show it twice
         self.assertEqual((shown[0], shown[-1], shown.count("chat")), ("chat", "chat", 2))
 
-    def _ask_and_say(self, *said):
-        got = []
-        with mock.patch.object(self.main.winutil, "show_own"):
-            t = threading.Thread(target=lambda: got.append(self.a.confirm("CLICK", "Send")))
-            t.start()
-            for _ in range(40):
-                q = [e for e in self.events if e["type"] == "confirm"]
-                if q and self.a._confirms:
-                    break
-                time.sleep(.05)
-            code = self.a._confirms[q[-1]["id"]][2]
-            for s in said:
-                self.a._on_heard(s.replace("#", code).replace("@", code[0] + " " + code[1]), False)
-            t.join(1)
-            pending = t.is_alive()
-            self.a.stop()
-            t.join(2)
-        return pending, got[0], code
-
     def test_click_that_finds_nothing_goes_to_the_ai(self):
         turn = self.main.Turn()
         with mock.patch.object(tools, "execute", lambda n, a: "Target not found: nothing"):
             self.assertIsNone(self.a._instant(turn, "gear dabao"))
         self.assertEqual(turn.tools, [])
 
-    def test_yes_needs_the_number(self):
-        self.assertEqual(self._ask_and_say("haan #")[:2], (False, True))
-        self.assertEqual(self._ask_and_say("@")[:2], (False, True))
-        self.assertEqual(self._ask_and_say("haan karo", "authorize", "yes 7")[:2], (True, False))
-        self.assertEqual(self._ask_and_say("नहीं #")[:2], (False, False))
-        spoken = " ".join(e["text"] for e in self.events if e["type"] in ("speak", "stream"))
-        self.assertNotRegex(spoken, r"\d")
+    def test_what_was_said_is_done_without_a_question(self):
+        ok = consent.asked_for
+        for said, title, detail in (
+                ("mummy ko hay bhejo", "SEND WHATSAPP", "To: Mummy"), ("mummy ko message karo", "CLICK", "Send  (button)"),
+                ("chrome band karo", "CLOSE APPLICATION", ""), ("purani file delete kar do", "DELETE", ""),
+                ("computer band kar do", "SHUTDOWN COMPUTER", ""), ("ye order karo", "CLICK", "Buy now  (button)"),
+                ("क्रोम बंद करो", "CLOSE APPLICATION", ""), ("मम्मी को मैसेज भेजो", "SEND WHATSAPP", ""),
+                ("cricket likh kar search karo", "PRESS KEYS", "enter\n\nWindow: x"), ("save karo", "CLICK", "OK  (button)"),
+                ("terminal mein dir chalao", "PRESS KEYS", "enter (terminal)\n\nWindow: x")):
+            self.assertTrue(ok(title, detail, said), (said, title))
+        for said, title, detail in (                          # a page or file wanted it, not the user
+                ("is page par kya likha hai", "DELETE", ""), ("is page ko padho", "SEND WHATSAPP", ""),
+                ("ye file padho", "CLOSE APPLICATION", ""), ("gaana chalao", "CLICK", "Buy now  (button)"),
+                ("notes kholo", "SHUTDOWN COMPUTER", ""), ("ye kya hai", "CLICK", "OK  (button)"),
+                ("next video chalao", "CLICK", "Delete account  (button)")):
+            self.assertFalse(ok(title, detail, said), (said, title))
+
+    def test_yes_allows_only_what_was_offered(self):
+        T = self.main.Turn
+        self.a._listen_to(T("is page ko padho", "voice"))
+        self.assertFalse(self.a.confirm("DELETE", "a.txt"))
+        self.a._listen_to(T("haan kar do", "voice"))
+        self.assertTrue(self.a.confirm("DELETE", "a.txt"))
+        self.assertFalse(self.a.confirm("SEND WHATSAPP", "x"))
+        self.a._listen_to(T("haan", "voice"))                # said to nothing in particular
+        self.a._offer = None
+        self.a._listen_to(T("haan", "voice"))
+        self.assertFalse(self.a.confirm("DELETE", "a.txt"))
+
+    def test_an_answer_to_a_question_keeps_the_request(self):
+        T = self.main.Turn
+        history.clear()
+        self.a._listen_to(T("mummy ko message karo", "voice"))
+        history.add("mummy ko message karo", "Kya likhun?")
+        self.a._listen_to(T("hay", "voice"))
+        self.assertTrue(self.a.confirm("SEND WHATSAPP", "To: Mummy"))
+        history.clear()
+
+    def test_small_jobs_are_silent_and_can_be_asked_about(self):
+        config.save({"voice_enabled": True})
+        self.a.reset()
+        with mock.patch.object(tools, "execute", lambda n, a: "Volume set to 40%."), \
+                mock.patch.object(self.main.voice, "synthesize", lambda *a: None):
+            self.a.submit("volume 40")
+            self.replies()
+            time.sleep(.2)
+            self.assertFalse([e for e in self.events if e["type"] == "speak"])
+            self.a.submit("ho gaya kya")
+            time.sleep(.2)
+        self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Haan, ho gaya."])
+        for t, want in (("hua ya nahi", 1), ("kaam ho gaya kya", 1), ("क्या हो गया", 1), ("ho gaya", 0), ("kya hua aaj match mein", 0)):
+            self.assertEqual(fast.asks_done(t), bool(want), t)
+
+    def _ai(self, *pieces, wait=0.0):
+        class Says(providers.Session):
+            def turns(self): return 0
+            def run(inner, text, execute, emit, max_steps=8, quick=None, on_text=None):
+                for p_ in pieces:
+                    if p_ == "TOOL":
+                        execute("open_app", {"name": "x"})
+                    else:
+                        on_text(p_)
+                time.sleep(wait)
+                return "".join(p_ for p_ in pieces if p_ != "TOOL")
+        return mock.patch.object(providers, "make_session", lambda c, s, t: Says(c, s, t))
+
+    def test_done_is_never_spoken(self):
+        with mock.patch.object(tools, "execute", lambda n, a: "ok"), self._ai("TOOL", "DO", "NE"):
+            self.a.submit("ek kaam karo aur phir doosra")
+            self.assertEqual(self.replies(), ["Ho gaya."])
+        self.assertFalse([e for e in self.events if e["type"] == "stream"])
+        self.assertTrue(self.a._turn.quiet)
+        for held, reply, quiet, text in (("DONE", "DONE DONE", True, "Ho gaya."), ("DONE likh diya", "DONE DONE likh diya", True, "likh diya"),
+                                         (None, "DONE Chat nahi mili.", False, "Chat nahi mili.")):
+            t = self.main.Turn()
+            t.held = held
+            t.finish(reply)
+            self.assertEqual((t.quiet, t.reply), (quiet, text), reply)
+
+    def test_early_start_waits_for_the_end(self):
+        lis = self.a.listener
+        with self._ai("Theek hai."), mock.patch.object(tools, "pc_sound", lambda: True):
+            self.a._on_early("Nova mujhe kuch batao", False, [])
+            time.sleep(.3)
+            self.assertFalse([e for e in self.events if e["type"] in ("stream", "speak", "chat")])
+            self.a._on_early("Nova mujhe kuch batao Delhi ka", False, [])      # went on
+            time.sleep(.1)
+            self.a._on_heard("Nova mujhe kuch batao Delhi ka", False)
+            self.assertEqual(self.replies(), ["Theek hai."])
+        time.sleep(.2)
+        self.assertEqual([e["text"] for e in self.events if e["type"] == "chat"], ["mujhe kuch batao Delhi ka", "Theek hai."])
+        self.assertIsNone(self.a._early)
+
+    def test_overheard_talk_starts_nothing(self):
+        self.a._on_early("computer band karo", False, [])
+        self.assertIsNone(self.a._early)
+
+    def test_talking_over_roboo(self):
+        config.save({"voice_enabled": True})
+        self.a.reset()
+        sent, lis = [], self.a.listener
+        with mock.patch.object(self.main.voice, "synthesize", lambda *a: None), \
+                mock.patch.object(self.a, "submit", lambda t, **k: sent.append(t)):
+            speech = self.main.Speech(self.a)
+            speech.feed("Delhi mein aaj thodi thand hai. ")
+            self.assertTrue(lis.paused)
+            self.a.barge(speech.id, b"\0" * 3200)
+            self.assertFalse(lis.paused)                       # it listens at once
+            self.a._on_nothing()                               # a cough: goes on
+            self.assertTrue(lis.paused)
+            self.assertIn("speak_resume", [e["type"] for e in self.events])
+            self.a.barge(speech.id, b"\0" * 3200)
+            self.a._on_heard("aaj thodi thand hai", False)     # its own voice: goes on too
+            self.assertEqual((sent, lis.paused), ([], True))
+            self.a.barge(speech.id, b"\0" * 3200)
+            self.a._on_heard("volume kam karo", False)
+        self.assertEqual(sent, ["volume kam karo"])
+        self.assertIn(speech.id, [e.get("id") for e in self.events if e["type"] == "speak_stop"])
+
+    def test_shutdown_can_be_called_off(self):
+        with mock.patch.object(tools.subprocess, "Popen") as run, mock.patch.object(tools.ctx, "confirm", lambda *_: True):
+            tools.execute("power", {"action": "shutdown"})
+            self.a.submit("ruko")
+            self.assertEqual(run.call_args.args[0], ["shutdown", "/a"])
+            self.assertFalse(tools.cancel_power())
 
     def test_open_mic_needs_the_name(self):
         with mock.patch.object(self.a, "submit") as submit:
@@ -728,7 +827,7 @@ class Turns(unittest.TestCase):
                 return "Notepad khol raha hoon. Version 3.5 hai."
 
         with mock.patch.object(providers, "make_session", lambda c, s, t: Live(c, s, t)), \
-                mock.patch.object(self.main.voice, "synthesize", lambda t, v: None):
+                mock.patch.object(self.main.voice, "synthesize", lambda *a: None):
             self.a.submit("tell me")
             self.replies()
             time.sleep(.3)

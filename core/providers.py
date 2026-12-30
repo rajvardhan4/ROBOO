@@ -15,6 +15,7 @@ the model answers in plain text.
 """
 from __future__ import annotations
 
+import copy
 import functools
 import json
 import re
@@ -225,6 +226,9 @@ def _quick_reply(calls: list[tuple[str, dict, str]], quick: Quick | None) -> str
     return " ".join(replies) if all(replies) else None
 
 
+CHANGES = "What you already know about"       # from here on the system prompt changes often
+
+
 class Session:
     def __init__(self, cfg: dict, system: str, tools: list[dict]):
         self.cfg, self.system, self.tools = cfg, system, tools
@@ -232,6 +236,17 @@ class Session:
 
     def turns(self) -> int:
         raise NotImplementedError
+
+    def mark(self) -> int:
+        """The length of the conversation now, for before()."""
+        return len(getattr(self, "contents", None) or getattr(self, "messages", None) or [])
+
+    def before(self, mark: int) -> "Session":
+        """This conversation as it was at `mark`; a turn still running keeps the old object."""
+        s, name = copy.copy(self), "contents" if hasattr(self, "contents") else "messages"
+        if hasattr(self, name):
+            setattr(s, name, list(getattr(self, name)[:mark]))
+        return s
 
     def run(self, text: str, execute: ToolExec, emit: Emit, max_steps: int = 8,
             quick: Quick | None = None, on_text: Callable[[str], None] = lambda t: None) -> str:
@@ -260,6 +275,10 @@ class AnthropicSession(Session):
         self._anthropic = anthropic
         self.client = _claude(cfg.get("api_key", ""), cfg.get("base_url", ""))
         self.messages: list = []
+        # The part before CHANGES is the same in every conversation, so Claude keeps it ready.
+        fixed, mark, rest = system.partition(CHANGES)
+        self._system = [{"type": "text", "text": fixed, "cache_control": {"type": "ephemeral"}},
+                        {"type": "text", "text": mark + rest}] if mark else system
         self._tools = [{"name": t["name"], "description": t["description"],
                         "input_schema": t["parameters"]} for t in tools]
 
@@ -268,7 +287,7 @@ class AnthropicSession(Session):
 
     def _create(self, messages, tools=True, on_text=lambda t: None, on_tool=None):
         """Stream one response. `on_tool(name, args)` fires as each tool call completes."""
-        kw = dict(model=self.model, max_tokens=4096, system=self.system, messages=messages,
+        kw = dict(model=self.model, max_tokens=4096, system=self._system, messages=messages,
                   cache_control={"type": "ephemeral"})
         if tools and self._tools:
             kw["tools"] = self._tools

@@ -20,11 +20,11 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from core import winutil
 
-SIZE, CARD = (344, 76), (400, 268)               # CSS pixels, without the glow around it
+SIZE = (344, 76)               # CSS pixels, without the glow around it
 EDGE = 14                                        # room for the glow
 SS = 3                                           # drawn this much bigger, then scaled down
 COLOURS = {"LISTENING": (52, 245, 160), "RECOGNISING": (255, 190, 60), "THINKING": (255, 190, 60),
-           "PROCESSING": (255, 150, 50), "SPEAKING": (90, 190, 255), "ASK": (255, 72, 96)}
+           "PROCESSING": (255, 150, 50), "SPEAKING": (90, 190, 255)}
 CALM = (70, 205, 255)
 LABELS = {"RECOGNISING": "Samajh raha hoon", "THINKING": "Soch raha hoon",
           "PROCESSING": "Kaam ho raha hai", "SPEAKING": "Bol raha hoon"}
@@ -241,10 +241,9 @@ class _Class(ctypes.Structure):
 
 class Pill:
     def __init__(self, on: Callable[[str], None], moved: Callable[[int, int], None] = lambda x, y: None):
-        self.on, self.moved = on, moved          # "mic", "stop", "full", "yes", "no"; dragged to x, y
+        self.on, self.moved = on, moved          # "mic", "stop", "full"; dragged to x, y
         self.state, self.line, self.nick = "IDLE", "", "ROBOO"
         self.level, self.open, self.auto = 0.0, False, False
-        self.ask: tuple[str, str, str] | None = None    # title, detail, number to say
         self.hwnd, self.scale, self.visible = None, 1.0, False
         self._xy = (0, 0)
         self._bars = [0.0] * 13
@@ -259,7 +258,7 @@ class Pill:
     @property
     def size(self) -> tuple[int, int]:
         """Of the visible shape, in screen pixels."""
-        return tuple(round(v * self.scale) for v in (CARD if self.ask else SIZE))
+        return tuple(round(v * self.scale) for v in SIZE)
 
     def box(self) -> tuple[int, int, int, int]:
         e, (w, h) = round(EDGE * self.scale), self.size
@@ -282,35 +281,29 @@ class Pill:
         self._u.SetWindowPos(self.hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
     # -- what it looks like ----------------------------------------------------
-    def buttons(self, ask="now") -> dict[str, tuple[int, int, int, int]]:
+    def buttons(self) -> dict[str, tuple[int, int, int, int]]:
         """CSS pixel boxes inside the visible shape."""
-        ask = self.ask if ask == "now" else ask  # a frame being drawn keeps its own question
-        w, h = CARD if ask else SIZE
-        if ask:
-            return {"no": (20, h - 56, 128, h - 18), "yes": (140, h - 56, w - 20, h - 18)}
+        w, h = SIZE
         out = {"mic": (6, 6, 70, 70), "full": (w - 40, 24, w - 12, 52)}
         if self.state in BUSY or self.state == "SPEAKING":
             out["stop"] = (w - 70, 24, w - 42, 52)
         return out
 
     def render(self, now: float | None = None) -> Image.Image:
-        now, ask = now or time.time(), self.ask
+        now = now or time.time()
         k, px = self.scale, lambda v: round(v * self.scale)
         state = self.state if self.state in COLOURS else "IDLE"
         asleep = state == "IDLE" and not self.open
-        want = COLOURS["ASK"] if ask else COLOURS.get(state, CALM) if not (
+        want = COLOURS.get(state, CALM) if not (
             state == "LISTENING" and self.auto and not self.open) else CALM
         self._colour = tuple(round((a + (b - a) * .25) / 3) * 3 if abs(a - b) > 6 else b for a, b in zip(self._colour, want))
         col = tuple(min(255, c) for c in self._colour)
-        w, h = (px(v) for v in (CARD if ask else SIZE))
+        w, h = (px(v) for v in SIZE)
         e = px(EDGE)
-        img = _body(w, h, e, px(24) if ask else h // 2, col, k).copy()
+        img = _body(w, h, e, h // 2, col, k).copy()
         put = lambda im, x, y: img.alpha_composite(im, (e + px(x), e + px(y)))
         heard = self.level ** .6                     # quiet speech should move the bars too
         self._smooth += (heard - self._smooth) * (.6 if heard > self._smooth else .22)
-        if ask:
-            self._card(ask, put, px, col)
-            return img
         blink = 1.0
         if now > self._blink_at:
             t = (now - self._blink_at) / .16
@@ -320,7 +313,7 @@ class Pill:
         put(draw_face(px(64), state, col, self._smooth, now, blink, asleep), 6, 6 + math.sin(now * 2.2) * .8)
         label = LABELS.get(state) or ("Sun raha hoon" if self.open or not self.auto and state == "LISTENING"
                                       else f'"{self.nick.title()}" bolo' if self.auto else "Tap karke bolo")
-        buttons = self.buttons(None)
+        buttons = self.buttons()
         right = min(b[0] for n, b in buttons.items() if n != "mic")
         put(text_image(label, px(13.5), _mix(col, (255, 255, 255), .25), px(right - 64 - 80), 1, True), 80, 10)
         # Bars: the microphone while listening, a lively pattern while ROBOO itself talks.
@@ -352,30 +345,6 @@ class Pill:
                     d.line([x - s * g * .17, y, x, y, x, y + s * g * .17], fill=(*col, 255), width=t, joint="curve")
             put(b.resize((px(28), px(28)), Image.LANCZOS), buttons[name][0], buttons[name][1])
         return img
-
-    def _card(self, ask, put, px, col) -> None:
-        title, detail, code = ask
-        w, h = CARD
-        now = time.time()
-        put(draw_face(px(52), "LISTENING", col, .2, now, 1.0, False), 14, 12)
-        put(text_image(title.title() + "?", px(19), (255, 255, 255), px(w - 90), 1, True), 76, 14)
-        put(text_image("Ye karun?", px(12.5), _mix(col, (255, 255, 255), .5), px(w - 90)), 76, 40)
-        put(text_image(detail, px(13), (238, 226, 232), px(w - 40), 5 if code else 7), 20, 72)
-        if code:
-            put(text_image("Haan ke liye bolo", px(13), (238, 226, 232), px(130)), 20, h - 88)
-            put(text_image(code, px(27), (80, 250, 170), px(44), 1, True), 134, h - 101)
-            put(text_image('nahi to "nahi"', px(13), (238, 226, 232), px(130)), 180, h - 88)
-        for name, label in (("no", "Nahi"), ("yes", "Haan, karo")):
-            l, t, r, b = self.buttons(ask)[name]
-            W, H = px(r - l), px(b - t)
-            btn = Image.new("RGBA", (W * SS, H * SS), (0, 0, 0, 0))
-            fill = (*col, 255 if self._hot == name else 215) if name == "yes" else (255, 255, 255, 60 if self._hot == name else 28)
-            ImageDraw.Draw(btn).rounded_rectangle([0, 0, W * SS - 1, H * SS - 1], H * SS // 2, fill=fill)
-            btn = btn.resize((W, H), Image.LANCZOS)
-            tx = text_image(label, px(14), (255, 255, 255), W, 1, True)
-            used = tx.getchannel("A").getbbox() or (0, 0, 0, 0)
-            btn.alpha_composite(tx, ((W - used[2]) // 2, (H - used[3] - used[1]) // 2))
-            put(btn, l, t)
 
     # -- Windows ---------------------------------------------------------------
     def _paint(self) -> None:

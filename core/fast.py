@@ -20,7 +20,7 @@ READ_ONLY = {"web_search", "get_weather", "system_status", "list_files", "read_f
              "look_at_screen", "wait", "screen_items"}
 
 _FAIL = ("failed", "could not", "not found", "unknown tool", "bad arguments",
-         "declined", "not available")
+         "not done", "not available")
 
 
 def failed(out: str) -> bool:
@@ -70,6 +70,8 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         return f"Brightness {lv} percent kar di." if hi else f"Brightness set to {lv} percent."
     if name == "power" and args.get("action") == "lock":
         return "PC lock kar diya." if hi else "Locked."
+    if name == "power" and args.get("action") in ("shutdown", "restart"):
+        return "15 second mein band ho raha hai, rokna ho to ruko bolo." if hi else "In 15 seconds. Say stop to cancel."
     if name == "manage_files" and args.get("action") != "undo" and hi:
         m = re.match(r"(Moved to the Recycle Bin:|Moved|Copied|Renamed|Made the folder) ?(.*)", out)
         if not m:
@@ -108,6 +110,16 @@ _STOP = re.compile(r"(stop|cancel|stop it|ruko|ruk jao|rok do|bas|bas karo|chup|
 
 def stop_command(text: str, nick: str = "") -> bool:
     return bool(_STOP.fullmatch(_clean(text, nick)))
+
+
+_DONE = re.compile(r"(?:(?:kya|kaam|wo|woh|ye|yeh|task|sab|mera) )*(?:ho gaya|ho gayi|hua|hui|huwa|kar diya|kar di|khatam hua|complete hua|"
+                   r"done|is it done)(?: hai)?(?: (?:kya|ya nahi|ya nahin|ki nahi|ki nahin|nahi hua|nahin hua|na))*")
+
+
+def asks_done(text: str, nick: str = "") -> bool:
+    """"Ho gaya kya?", "hua ya nahi": answered at once, without the AI."""
+    t = _clean(text, nick)
+    return bool(_DONE.fullmatch(t)) and (bool(re.search(r"\b(kya|ya|ki|na|is it)\b", t)) or t in ("hua", "hui", "huwa", "done"))
 
 
 _HALT = re.compile(r"\b(ruko|ruk jao|mat karna|mat karo|rehne do|cancel)\b")

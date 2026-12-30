@@ -192,6 +192,31 @@ def user_folder(name: str) -> Path:
     return Path.home() / name.capitalize()
 
 
+def mic_muted() -> bool:
+    """Is the microphone switched off in Windows (or with the key on the keyboard)?"""
+    try:
+        from comtypes import CLSCTX_ALL, CoInitialize
+        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+        CoInitialize()
+        mic = AudioUtilities.GetMicrophone()
+        return bool(mic.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None).QueryInterface(IAudioEndpointVolume).GetMute())
+    except Exception:
+        return False
+
+
+def reveal(path: Path) -> None:
+    """Show a file in its folder, marked. Uses that folder's window again when it is open."""
+    sh, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+    sh.ILCreateFromPathW.argtypes, sh.ILCreateFromPathW.restype = [wintypes.LPCWSTR], ctypes.c_void_p
+    sh.SHOpenFolderAndSelectItems.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+    sh.ILFree.argtypes = [ctypes.c_void_p]
+    ole.CoInitialize(None)
+    item = sh.ILCreateFromPathW(str(path))
+    if item:
+        sh.SHOpenFolderAndSelectItems(item, 0, None, 0)
+        sh.ILFree(item)
+
+
 def single_instance(name: str) -> bool:
     """False when another copy is running. The handle is kept until exit."""
     if not IS_WIN:

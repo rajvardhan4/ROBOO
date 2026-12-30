@@ -46,6 +46,8 @@ and "speak replies".
   the bar at the bottom shows which one
 - **Enter**: send a typed command
 - **Esc** or the red **STOP** button: stop speaking, thinking or working
+- **Talk over it** and it stops at once and listens
+- Small jobs are done without a word; ask "ho gaya kya?" when you want to hear it
 - Settings → **Always listening** keeps the mic open; say its name to begin ("Nova, chrome kholo"),
   then go on without it
 
@@ -81,19 +83,17 @@ On Gemini, model `auto` lets the mode pick; any other model you choose is kept.
 
 A web page or file can contain text meant to trick an AI, so ROBOO does not rely on the AI's judgement:
 
-- A red **AUTHORIZE** dialog appears before anything that could run a program, send, delete, close,
-  overwrite or shut down. That includes Enter and other risky keys, typing into a terminal, the Run box
-  or File Explorer, and opening anything that is not an ordinary document.
-- You can answer the dialog by voice: say the number it shows, or "nahi". The number is new each time and
-  is never spoken or given to the AI.
-- Clicks on things like Send, Buy, Delete, Install or Allow ask first. Password boxes are never filled in.
-- Deleted files go to the Recycle Bin, after asking. Files are never overwritten, moves and renames can be
+- What you say is done at once, without a second question. But anything that could run a program, send, buy, delete,
+  close, overwrite or shut down happens **only when your own words asked for it** ("bhejo", "delete karo", ...).
+  If a page or a file talks the AI into it, the tool refuses and ROBOO tells you; a plain "haan" then allows it.
+- A shutdown or restart waits 15 seconds: "ruko" calls it off. Password boxes are never filled in.
+- Deleted files go to the Recycle Bin. Files are never overwritten, moves and renames can be
   undone ("wapas karo"), and Windows and program folders are off limits.
 - ROBOO never builds shell commands from the AI's text, and opens only normal web links.
 - Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
 - The API key is encrypted for your Windows account.
 
-This makes tricks much harder, not impossible: read the dialog before you press AUTHORIZE.
+This makes tricks much harder, not impossible, and ROBOO can mishear you: keep an eye on it for things that cannot be undone.
 
 ## Privacy: what leaves your PC
 
@@ -116,7 +116,8 @@ core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural 
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
 core/screen.py       finds buttons and links by name (Windows UI Automation)
-core/pill.py         the small window: cartoon face, voice bars, permission card;  core/dock.py  where it sits
+core/pill.py         the small window: cartoon face, voice bars;  core/dock.py  where it sits
+core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
 core/winutil.py      windows, focus, folders;  core/reminders.py, core/history.py

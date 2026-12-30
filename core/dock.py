@@ -106,13 +106,6 @@ class Dock:
             self.changed(False)
             winutil.focus(h)
 
-    def ask(self, question: tuple[str, str, str] | None) -> None:
-        """Grow for a permission question (title, detail, number to say), and back."""
-        with self._lock:
-            self.pill.ask = question
-            if self.mini:
-                self._place()
-
     # -- places --------------------------------------------------------------
     def move(self, spot: str) -> None:
         with self._lock:

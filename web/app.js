@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FEMALE = ["en-IN-NeerjaNeural", "hi-IN-SwaraNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural"];
+const EAR = { min: .012, blocks: 4 };                  // how loud, and for how many 50 ms, the user must be
 const THEMES = { cyan: "#19f0ff", amber: "#ffba28", azure: "#46a0ff", emerald: "#28ff96", crimson: "#ff3c5a", violet: "#b978ff" };
 
 // Mock backend so the page can be previewed in a normal browser (?mock=1).
@@ -34,16 +35,16 @@ const MOCK = {
   },
   async mic_press() { return { ok: true, armed: true }; }, async stop() {},
   async speech_done() { NX.on({ type: "state", state: "IDLE" }); },
-  async confirm_reply() {}, async clear_chat() {}, async delete_memory() { return []; }, async greet() {},
+  async barge() {}, async clear_chat() {}, async delete_memory() { return []; }, async greet() {},
   async stats() {
     const r = () => Math.random() * 100;
     return { cpu: 20 + Math.random() * 40, cores: Array.from({ length: 12 }, r), ram: 63, ram_used: 10.1, ram_total: 16, disk: 71, up: Math.random() * 90e3, down: Math.random() * 600e3, procs: 312, battery: 84, plugged: true, uptime: 49000 };
   },
-  async speech_gap() {}, async question_spoken() {}, async dock_to() {}, async win_minimize() {}, async win_maximize() {}, async win_close() {},
+  async speech_gap() {}, async dock_to() {}, async win_minimize() {}, async win_maximize() {}, async win_close() {},
 };
 
 const NX = {
-  api: null, st: null, typingQ: [], lastUser: "", confirmId: null, audio: null,
+  api: null, st: null, typingQ: [], lastUser: "", audio: null,
 
   // ── python -> page ──────────────────────────────────────────────
   on(ev) {
@@ -55,11 +56,11 @@ const NX = {
       case "stream": this.streamMsg(ev.text); break;
       case "speak": this.speak(ev); break;
       case "speak_end": this.speakEnd(ev); break;
-      case "speak_stop": if (this.utt?.id === ev.id) this.stopSpeech(); else this.kill(ev.id); break;
+      case "speak_stop": if (this.utts.some((u) => u.id === ev.id)) this.stopSpeech(); else this.kill(ev.id); break;
       case "mic": HUD.S.mic = ev.level; break;
       case "mic_status": this.micStatus(ev.ok, ev.device); break;
-      case "confirm": this.showConfirm(ev); break;
-      case "confirm_close": if (this.confirmId === ev.id) $("confirm").classList.remove("show"); break;
+      case "speak_resume": this.goOn(); break;
+      case "ear": this.openEar(); break;
       case "reminder": this.toast("REMINDER", ev.message); break;
       case "notice": this.toast(ev.title, ev.message); break;
       case "dock": HUD.S.paused = ev.mini; break;      // the small window is drawn by Python
@@ -182,15 +183,15 @@ const NX = {
   // A reply arrives sentence by sentence (seq 0, 1, ...) while it is still being
   // written; "speak_end" then says how many there were. Chunks can come out of
   // order. A chunk without audio is spoken by the PC's own voice, which is instant.
-  utterance(id, text) {
+  // Two replies can overlap ("still working" during a long job): they take turns, nothing is lost.
+  utts: [],
+  utterance(id) {
     this.ensureAudio();
     if (this.actx.state === "suspended") this.actx.resume();
     if (this.dead(id)) return null;                    // a reply that was cut off
-    if (!this.utt || this.utt.id !== id) {
-      this.stopSpeech();
-      this.utt = { id, total: null, parts: {}, next: 0, busy: false, done: false };
-    }
-    return this.utt;
+    let u = this.utts.find((x) => x.id === id);
+    if (!u) this.utts.push(u = { id, total: null, parts: {}, next: 0, busy: false, done: false });
+    return u;
   },
   dead(id) { return !!this.deadIds?.has(id); },
   kill(id) { (this.deadIds = this.deadIds || new Set()).add(id); },
@@ -204,7 +205,7 @@ const NX = {
   speakEnd(ev) {
     if (!ev.total) return;                             // nothing was spoken
     if (this.dead(ev.id)) {                            // cut off earlier: still report the end
-      if (!this.utt || this.utt.done) this.api.speech_done();
+      if (!this.utts.length) this.api.speech_done();
       return;
     }
     const u = this.utterance(ev.id); if (!u) return;
@@ -212,29 +213,35 @@ const NX = {
   },
 
   playNext() {
-    const u = this.utt;
-    if (!u || u.busy || u.done) return;
-    if (u.total != null && u.next >= u.total) {
-      u.done = true; this.playing = false; this.fakeSpeak = false;
-      this.api.speech_done(); setTimeout(() => { if (u.done && this.utt === u) $("subtitle").textContent = ""; }, 600);
+    if (this.utt?.busy) return;
+    const over = (u) => u.total != null && u.next >= u.total;
+    const ended = this.utts.filter(over);
+    ended.forEach((u) => { u.done = true; this.kill(u.id); });
+    this.utts = this.utts.filter((u) => !u.done);
+    const ready = (u) => u && !u.done && u.parts[u.next];
+    const u = ready(this.utt) ? this.utt : this.utts.find(ready);
+    if (!u) {
+      this.playing = false; this.fakeSpeak = false;
+      if (!this.utts.length) {
+        if (!ended.length) return;
+        this.api.speech_done(); setTimeout(() => { if (!this.utts.length) $("subtitle").textContent = ""; }, 600);
+      } else {                                         // still being written, or working
+        const w = this.utts.find((x) => x.next);
+        if (w) this.api.speech_gap(w.id, w.next);
+      }
       return;
     }
     const part = u.parts[u.next];
-    if (!part) {                                       // still being written, or working
-      this.playing = false; this.fakeSpeak = false;
-      if (u.next) this.api.speech_gap(u.id, u.next);
-      return;
-    }
-    u.busy = true;
+    this.utt = u; u.busy = true;
     this.subtitle(part.text);
-    const after = () => { if (this.utt !== u || u.done) return; if (part.ask) this.api.question_spoken(); u.busy = false; u.next++; this.playNext(); };
+    const after = () => { if (this.utt !== u || u.done) return; u.busy = false; u.next++; this.playNext(); };
     if (part.audio) {
       const a = new Audio("data:audio/mpeg;base64," + part.audio);
       this.audio = a;
       try { this.actx.createMediaElementSource(a).connect(this.analyser); } catch (e) { /* plays without viz */ }
       a.onended = after; a.onerror = after;
       this.playing = true; this.fakeSpeak = false; this.setState("SPEAKING");
-      a.play().catch(() => { this.playing = false; this.browserSpeak(part, after); });
+      a.play().catch(() => { if (u.done || !u.busy) return; this.playing = false; this.browserSpeak(part, after); });
     } else { this.browserSpeak(part, after); }
   },
 
@@ -260,7 +267,8 @@ const NX = {
   },
 
   stopSpeech() {
-    if (this.utt) { this.utt.done = true; this.kill(this.utt.id); }
+    this.utts.forEach((u) => { u.done = true; u.busy = false; this.kill(u.id); });
+    this.utts = []; this.utt = null;
     if (this.audio) { this.audio.onended = null; this.audio.onerror = null; this.audio.pause(); this.audio = null; }
     if ("speechSynthesis" in window) speechSynthesis.cancel();
     this.playing = false; this.fakeSpeak = false;
@@ -298,24 +306,61 @@ const NX = {
     this.api.send_text(t);
   },
 
+  // ── talking over ROBOO ──────────────────────────────────────────
+  // The browser takes ROBOO's own voice out of this microphone signal (echo cancellation),
+  // so whatever is loud in it while ROBOO speaks is the user.
+  async openEar() {
+    if (this.ear || !navigator.mediaDevices) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+      const cx = new AudioContext({ sampleRate: 16000 });
+      const code = `registerProcessor("ear", class extends AudioWorkletProcessor {
+        constructor() { super(); this.b = new Float32Array(800); this.n = 0; }
+        process(i) { for (const v of i[0][0] || []) { this.b[this.n++] = v; if (this.n === 800) { this.port.postMessage(this.b.slice()); this.n = 0; } } return true; }
+      });`;
+      await cx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+      const node = new AudioWorkletNode(cx, "ear");
+      cx.createMediaStreamSource(stream).connect(node); node.connect(cx.destination);     // it plays nothing
+      node.port.onmessage = (e) => this.heard(e.data);
+      this.ear = { cx, stream, node, last: [], room: [], loud: 0, n: 0, top: 0 };
+    } catch (e) { console.warn("no interruption by voice:", e.message); }
+  },
+  heard(x) {                                           // every 50 ms
+    const E = this.ear; if (!E) return;
+    let s = 0; for (const v of x) s += v * v;
+    const r = Math.sqrt(s / x.length);
+    E.last.push(x); if (E.last.length > 18) E.last.shift();
+    if (!this.playing || !this.audio || this.audio.paused) {
+      E.room.push(r); if (E.room.length > 60) E.room.shift();
+      E.loud = E.n = 0; return;
+    }
+    E.n++; E.top = Math.max(E.top, r);
+    const room = [...E.room].sort((a, b) => a - b)[Math.floor(E.room.length * .85)] || 0;
+    const need = Math.max(EAR.min, room * 2.5) * (E.n < 8 ? 2 : 1);   // the first moments are not clean yet
+    E.loud = r > need ? E.loud + 1 : Math.max(0, E.loud - .5);
+    if (E.loud >= EAR.blocks) this.interrupted();
+  },
+  interrupted() {
+    const E = this.ear, u = this.utt; E.loud = 0;
+    this.audio.pause(); this.playing = false; this.setState("LISTENING");
+    const pcm = new Int16Array(E.last.length * 800);
+    E.last.forEach((b, i) => b.forEach((v, k) => { pcm[i * 800 + k] = Math.max(-1, Math.min(1, v)) * 32767; }));
+    let t = ""; new Uint8Array(pcm.buffer).forEach((b) => { t += String.fromCharCode(b); });
+    this.api.barge(u.id, btoa(t));
+  },
+  goOn() {
+    EAR.min = Math.min(.1, EAR.min * 1.8);             // it was only a noise or an echo: be less touchy
+    if (!this.audio || !this.utt || this.utt.done) return this.api.speech_done();
+    this.playing = true; this.setState("SPEAKING"); this.audio.play();
+  },
+
   // Drop whatever is going on: speech, the AI's turn, queued requests.
   stop() {
     this.stopSpeech(); $("subtitle").textContent = "";
     this.api.stop(); this.api.speech_done();
   },
 
-  // ── confirm / memory / toasts ───────────────────────────────────
-  showConfirm(ev) {
-    this.confirmId = ev.id;
-    $("cTitle").textContent = ev.title; $("cDetail").textContent = ev.detail;
-    $("cCode").textContent = ev.code || ""; $("cSay").style.display = ev.code ? "" : "none";
-    document.activeElement?.blur();        // no stray key press may land on a button
-    $("confirm").classList.add("show");
-  },
-  answer(ok) {
-    if (!$("confirm").classList.contains("show")) return;
-    $("confirm").classList.remove("show"); this.api.confirm_reply(this.confirmId, ok);
-  },
+  // ── memory / toasts ───────────────────────────────────
   openMemory() { this.renderMemory(); $("memory").classList.add("show"); },
   closeMemory() { $("memory").classList.remove("show"); },
   renderMemory() {
@@ -455,7 +500,6 @@ const NX = {
       if (e.ctrlKey && e.code === "Space") { e.preventDefault(); this.micPress(); }
       if (e.key === "Escape") {
         if ($("memory").classList.contains("show")) return this.closeMemory();
-        if ($("confirm").classList.contains("show")) return this.answer(false);
         if (["SPEAKING", "THINKING", "PROCESSING"].includes(HUD.S.state)) this.stop();
       }
     });
