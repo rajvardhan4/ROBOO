@@ -68,6 +68,8 @@ Your name is {nick}. The user's name is {user}; use it now and then, naturally.
 
 Your replies are spoken aloud through a voice, so:
 - Keep them short: one or two sentences unless the user asks for detail.
+- Talk like a real person on a phone call: warm, relaxed, everyday words ("Haan, chala diya.", "Ek second, \
+dekh raha hoon."). Vary your words. No stiff announcements, no "command executed", no repeating the request.
 - No markdown, bullet lists, emojis or URLs in spoken replies.
 - Answer in the same language and script the user used (English, Hindi, or Hinglish in Roman script).
 
@@ -108,6 +110,14 @@ screen changed and what is in front now. If the goal is not reached yet (the rig
 not open), go on: screen_items without a filter, double click, scroll, another way there. Never say \
 "it should be open now" - check, then say what really happened. Only after two different ways have failed, \
 say what you see instead and stop; do not hand the work back with a question after one look.
+- Tabs: more work on a site goes on in that site's own tab, a different site gets its own new tab. open_url and \
+play_youtube do this by themselves, so leave `tab` out. Use tab="new" only when {user} says new tab, and \
+tab="same" only for "isi tab mein". "Next video", "pause", "pehla \
+video" on an open page: click or press_keys there, do not open the site again.
+- open_app opens anything installed on this PC and brings it forward when it is already running. If it says \
+not found and the name is a website, use open_url.
+- Speech recognition mishears names. When the text makes no sense, use the "may also have been" versions and \
+what is open to work out what {user} meant, and do that.
 - Follow-ups belong to what you were just doing: "usmein", "uske andar", "ab", "wahi" mean the window in \
 front now. Carry on there; do not start over.
 - While you work you are a small window that stays on top. "Top left mein chale jao", "bade ho jao" are \
@@ -163,11 +173,10 @@ class Speech:
         self.a.listener.paused = True
         seq, self.count = self.count, self.count + 1
         name = self.a.cfg.get("voice", "en-IN-PrabhatNeural")
-        instant = self.a.cfg.get("mode") == "superfast" and not voice.HINDI.search(spoken)
 
         def job():
             self.a.emit("speak", {"id": self.id, "seq": seq, "text": spoken, "voice": name, "ask": ask,
-                                  "audio": None if instant else voice.synthesize(spoken, name)})
+                                  "audio": voice.synthesize(spoken, name)})
         threading.Thread(target=job, daemon=True).start()
 
     def end(self) -> bool:
@@ -187,6 +196,7 @@ class Turn:
         self.reply = ""
         self.speech: Speech | None = None
         self.voice = self.open = False         # spoken; spoken without the name
+        self.others: list[str] = []            # what else the speech may have been
         self.held = ""                         # start of an open reply: it may turn out to be SKIP
 
     def feed(self, text: str) -> None:
@@ -228,7 +238,8 @@ class Assistant:
         tools.ctx.speak = self.say
         tools.ctx.vision = lambda img, q: self._ensure_session().vision(img, q)
         self.listener = voice.Listener(self._on_level, self._on_heard, self._on_mic_state,
-                                       lambda m: self.emit("notice", {"title": "SPEECH", "message": m}))
+                                       lambda m: self.emit("notice", {"title": "SPEECH", "message": m}),
+                                       self._on_speech)
         threading.Thread(target=self._worker, daemon=True, name="brain").start()
 
     # -- plumbing --------------------------------------------------------
@@ -362,7 +373,7 @@ class Assistant:
             # A click made for another goal ("profile wali sheet kholo") is not the end either.
             pressing = re.search(r"\b(click|dabao|daba|press|tap)\b", hindi.romanise(text).lower())
             quick = (lambda n, a, o: None if n == "click" and not pressing
-                     else fast.quick_reply(self.cfg, n, a, o)) \
+                     else fast.quick_reply(self._tongue(text), n, a, o)) \
                 if md["quick"] and fast.single_step(text) else None
             try:
                 return session.run(text, lambda n, a: self._run_tool(turn, n, a), self.emit,
@@ -406,6 +417,10 @@ class Assistant:
                 self.emit("task", {"name": "model switch", "status": "warn",
                                    "detail": f"{failed} busy ({e.status}) -> {nxt}"})
 
+    def _tongue(self, text: str) -> dict:
+        """The settings, with the language this sentence was really spoken in."""
+        return {**self.cfg, "language": "hi-IN"} if hindi.is_hinglish(text) else self.cfg
+
     def _summary(self, turn: Turn) -> str:
         """A spoken result for actions that ran before the AI could phrase one."""
         bad = [o for n, _, o in turn.tools if fast.failed(o)]
@@ -430,7 +445,7 @@ class Assistant:
             return None
         if name == "click" and "Nothing visible changed" in out:
             return "Click kar diya, par screen par kuch badla nahi."
-        return fast.quick_reply(self.cfg, name, args, out) or out
+        return fast.quick_reply(self._tongue(text), name, args, out) or out
 
     def _local_command(self, turn: Turn, text: str) -> str | None:
         """When no AI is reachable, still handle 'open X' / 'X kholo' / 'play X'."""
@@ -474,6 +489,11 @@ class Assistant:
         self.pill_prefs()
         self._warmed = 0.0
         self.warm()
+        self.warm_voice(common=True)
+
+    def warm_voice(self, common: bool = False) -> None:
+        if self.cfg.get("voice_enabled", True):
+            voice.warm_voice(self.cfg.get("voice", "en-IN-PrabhatNeural"), common)
 
     # -- confirmation gate ---------------------------------------------------
     def confirm(self, title: str, detail: str) -> bool:
@@ -537,7 +557,13 @@ class Assistant:
         if not self.busy or self._confirms:
             self.state(s)
 
-    def _on_heard(self, text: str, pressed: bool) -> None:
+    def _on_speech(self) -> None:
+        """Someone began to speak: be ready to answer by the time they finish."""
+        if self.listener.armed or self._talking():
+            self.warm()
+            self.warm_voice()
+
+    def _on_heard(self, text: str, pressed: bool, others: list | tuple = ()) -> None:
         if self._confirms:
             return self._spoken_answer(text)
         source, nick = "voice", self.cfg.get("nickname") or "Roboo"
@@ -549,6 +575,8 @@ class Assistant:
             # or another person in the room cannot give orders. After that the
             # conversation is open, and the AI drops what is clearly not for it.
             named = hindi.strip_wake(text, nick)
+            if named is None and not self._talking():      # "Raj" is easily heard as something else
+                named = next((n for t in others if (n := hindi.strip_wake(t, nick)) is not None), None)
             if named is None and not self._talking():
                 return self._on_mic_state("LISTENING")
             if named == "":                      # just the name: listen for the request
@@ -560,7 +588,8 @@ class Assistant:
                 text = named
         if source == "voice":
             self._talk(True)
-        self.submit(text, source=source)
+        self.warm_voice()
+        self.submit(text, source=source, others=others)
 
     def remind(self, message: str, late: bool) -> None:
         self.emit("reminder", {"message": message})
@@ -579,20 +608,21 @@ class Assistant:
         speech.end()
 
     # -- the turn ------------------------------------------------------------
-    def submit(self, text: str, source: str = "text") -> None:
+    def submit(self, text: str, source: str = "text", others: list | tuple = ()) -> None:
         text = (text or "").strip()
         if text and self.busy and fast.stop_command(text, self.cfg.get("nickname", "")):
             self.stop()
         elif text:
             if self.busy:                        # heard while working: it is next
                 self.emit("notice", {"title": "NEXT", "message": text})
-            self._jobs.put((text, source))
+            self._jobs.put((text, source, others))
 
     def _worker(self):
         while True:
-            text, source = self._jobs.get()
+            text, source, others = self._jobs.get()
             turn = self._turn = Turn()
             speech = turn.speech = Speech(self)
+            turn.others = list(others)[:3]
             turn.voice, turn.open = source in ("voice", "open"), source == "open"
             self.busy = True
             self.emit("chat", {"role": "user", "text": text,
@@ -647,7 +677,10 @@ class Assistant:
                     or "Pehle setup complete karo - API key aur nickname daalo."
             if not reply:
                 stamp = time.strftime("%A %d %B %Y, %I:%M %p")
-                reply = self._ask(turn, f"[{stamp}] {'(heard without your name) ' if turn.open else ''}{text}") or "Done."
+                heard = "(heard without your name) " if turn.open else ""
+                if turn.others:
+                    heard += f"(speech, may also have been: {' / '.join(turn.others)}) "
+                reply = self._ask(turn, f"[{stamp}] {heard}{text}") or "Done."
         except Cancelled:
             return
         except providers.ProviderError as e:

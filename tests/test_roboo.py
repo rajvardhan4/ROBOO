@@ -54,6 +54,57 @@ class Tools(unittest.TestCase):
             self.assertTrue(fast.failed(tools.execute("open_url", {"url": bad})), bad)
         self.assertEqual(tools._web_url("localhost:3000/x"), "https://localhost:3000/x")
 
+    def _browse(self, tabs, call, in_use="chrome"):
+        """tabs: [(name, showing)] of one open Chrome window. -> (answer, shown tabs, loaded links)"""
+        w, shown, went = tools.winutil, [], []
+        with mock.patch.object(w, "windows", lambda: [7]), mock.patch.object(w, "process", lambda h: "chrome"), \
+                mock.patch.object(w, "target", lambda: 7), mock.patch.object(w, "focus", lambda h: True), \
+                mock.patch.object(tools.screen, "tabs", lambda h: [(n, s, None) for n, s in tabs]), \
+                mock.patch.object(tools.screen, "show_tab", lambda t: shown.append(t[0])), \
+                mock.patch.object(tools, "_go", lambda h, u: went.append(u) or True), \
+                mock.patch.object(tools, "_exe", lambda n: "C:/b.exe"):
+            return tools.execute(*call), shown, went
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_open_tab_is_used_again(self):
+        yt, mail = ("(3) Song - YouTube", False), ("Inbox - Gmail", True)
+        out, shown, went = self._browse([mail, yt], ("open_app", {"name": "youtube"}))
+        self.assertEqual((shown, went), ([yt[0]], []))
+        self.assertIn("already open", out)
+        _, shown, went = self._browse([mail, yt], ("open_url", {"url": "youtube.com/watch?v=1"}))
+        self.assertEqual((shown, went), ([yt[0]], ["https://youtube.com/watch?v=1"]))
+        self.assertEqual(self._browse([("New Tab", True)], ("open_url", {"url": "asana.com"}))[2], ["https://asana.com"])
+        self.assertEqual(self._browse([mail], ("open_url", {"url": "asana.com", "tab": "same"}))[2], ["https://asana.com"])
+        self.Popen.assert_not_called()
+        # Another site, or another document, never takes the place of what is open.
+        doc = ("Report - Google Docs", True)
+        for tabs, url in (([yt, doc], "asana.com"), ([doc], "docs.google.com/document/d/2")):
+            self.assertEqual(self._browse(tabs, ("open_url", {"url": url}))[1:], ([], []), url)
+        self.Popen.reset_mock()
+        for tabs, args in (([mail], {}), ([yt, mail], {"tab": "new"}), ([yt, mail], {"private": True, "browser": "chrome"})):
+            self.Popen.reset_mock()
+            self.assertEqual(self._browse(tabs, ("open_url", {"url": "youtube.com", **args}))[1:], ([], []))
+            self.Popen.assert_called_once()
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_running_app_comes_forward(self):
+        w = tools.winutil
+        with mock.patch.object(w, "windows", lambda: [5]), mock.patch.object(w, "process", lambda h: "notepad"), \
+                mock.patch.object(w, "title", lambda h: "a - Notepad"), mock.patch.object(w, "focus", lambda h: True), \
+                mock.patch.object(tools, "_exe", lambda n: "C:/n.exe"):
+            self.assertIn("already running", tools.execute("open_app", {"name": "note pad"}))
+            self.Popen.assert_not_called()
+            tools.execute("open_app", {"name": "notepad", "new_window": True})
+            self.Popen.assert_called_once()
+
+    def test_misheard_app_names(self):
+        apps = [{"Name": "Adobe Photoshop 2025", "AppID": "p"}, {"Name": "Zoom Workplace", "AppID": "z"}]
+        with mock.patch.object(tools, "_start_apps", apps):
+            self.assertEqual(tools._find_start_app("zoom work place")["AppID"], "z")
+            self.assertEqual(tools._find_start_app("photoshop")["AppID"], "p")
+            self.assertIsNone(tools._find_start_app("asana"))
+            self.assertEqual(fast.instant("ab zoom workplace kholo", CFG), ("open_app", {"name": "zoom workplace"}))
+
     def test_unknown_app_starts_nothing(self):
         with mock.patch.object(tools, "_find_start_app", lambda n: None):
             for name in ("foo&calc", "C:/evil.exe", "nosuchapp"):
@@ -256,6 +307,45 @@ class Tools(unittest.TestCase):
         self.assertIn("Opened", tools.execute("open_url", {"url": "https://a.com"}))
 
 
+class Hearing(unittest.TestCase):
+    """The listener with a pretend microphone and recogniser."""
+
+    def _hear(self, loud, texts):
+        import numpy as np
+        from core import voice
+        got, made = [], []
+
+        class Fake:
+            def __init__(self, language, sofar):
+                self.texts, self.failed, self.q = None, False, mock.Mock()
+                made.append(self)
+
+            def finish(self):
+                self.texts = texts[min(len(made), len(texts)) - 1]
+
+        done = threading.Event()
+        lis = voice.Listener(lambda v: None, lambda t, p, o: (got.append(t), done.set()), lambda s: None, lambda m: None)
+        lis.auto = True
+        wave = (np.sin(np.arange(voice.BLOCK) * .3) * 6000).astype(np.int16)
+        for on in loud:
+            lis._q.put((wave if on else wave // 300).tobytes())
+        with mock.patch.object(voice, "_Hearing", Fake):
+            threading.Thread(target=lis._loop, daemon=True).start()
+            done.wait(3)
+        return got, len(made)
+
+    def test_a_breath_does_not_cut_the_sentence(self):
+        talk, breath = [1] * 12, [0] * 7
+        self.assertEqual(self._hear([0] * 9 + talk + breath + talk + [0] * 12, [["chrome"], ["chrome kholo"]]), (["chrome kholo"], 2))
+
+    def test_unfinished_sentence_waits_longer(self):
+        got, _ = self._hear([0] * 9 + [1] * 12 + [0] * 20 + [1] * 12 + [0] * 12, [["chrome kholo aur"], ["chrome kholo aur hello likho"]])
+        self.assertEqual(got, ["chrome kholo aur hello likho"])
+
+    def test_a_click_is_not_speech(self):
+        self.assertEqual(self._hear(([0] * 9 + [1]) * 3 + [0] * 12, [["x"]]), ([], 0))
+
+
 @unittest.skipUnless(os.name == "nt", "Windows only")
 class Launch(unittest.TestCase):
     def _settle(self, wins_after, process="", front_after=1, limit=.4):
@@ -323,6 +413,19 @@ class Commands(unittest.TestCase):
             "chrome mein incognito kholo": ("open_url", {"url": "", "browser": "chrome", "private": True}),
         }.items():
             self.assertEqual(fast.instant(text, CFG), want, text)
+
+    def test_named_browser(self):
+        yt = "https://www.youtube.com"
+        for t, want in (("firefox mein youtube kholo", ("open_url", {"url": yt, "browser": "firefox"})),
+                        ("edge mein arijit ke gaane chalao", ("play_youtube", {"query": "arijit ke gaane", "browser": "edge"})),
+                        ("chrome mein downloads kholo", None)):
+            self.assertEqual(fast.instant(t, CFG), want, t)
+
+    def test_songs_and_language(self):
+        for t, a in (("ab next video chalao", "next"), ("agla gaana", "next"), ("ab song stop karo", "play_pause")):
+            self.assertEqual(fast.instant(t, CFG), ("media_control", {"action": a}), t)
+        self.assertTrue(hindi.is_hinglish("chrome kholo"))
+        self.assertFalse(hindi.is_hinglish("open the calculator"))
 
     def test_not_commands(self):
         for text in ("incognito kya hota hai", "incognito mat kholo", "क्रोम मत खोलो",
@@ -482,7 +585,7 @@ class Turns(unittest.TestCase):
             self.a._on_heard("computer band karo", False)
             submit.assert_not_called()
             self.a._on_heard("Nova volume 50", False)
-            submit.assert_called_once_with("volume 50", source="voice")
+            submit.assert_called_once_with("volume 50", source="voice", others=())
 
     def test_conversation_goes_on_without_the_name(self):
         with mock.patch.object(self.a, "submit") as submit:

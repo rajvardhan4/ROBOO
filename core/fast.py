@@ -51,7 +51,7 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         if args.get("private"):
             return "Incognito window khol di." if hi else "Opened a private window."
         site = re.sub(r"^https?://(www\.)?", "", str(args.get("url", ""))).split("/")[0]
-        site = site or "Browser"
+        site = _title(re.sub(r"\.(com|in|org|net|io|co)\b.*", "", site)) or "Browser"
         return f"{site} khol diya." if hi else f"Opened {site}."
     if name == "play_youtube":
         q = str(args.get("query", "")).strip()
@@ -191,7 +191,8 @@ _KEYS = {"enter", "escape", "esc", "tab", "space", "backspace", "delete", "ctrl"
 
 def _clean(text: str, nick: str) -> str:
     t = _plain(text)
-    words = [w for w in (nick.lower(), "please", "plz", "zara", "jaldi", "hey", "ok", "okay")
+    words = [w for w in (nick.lower(), "please", "plz", "zara", "jaldi", "hey", "ok", "okay",
+                         "ab", "abhi", "achha", "acha", "accha", "arre", "are", "haan", "bhai", "to")
              if w]
     for _ in range(3):
         for w in words:
@@ -217,11 +218,20 @@ def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
         site = m.group(1) if m and m.group(1) in tools._WEB_APPS else ""
         return "open_url", {"url": tools._WEB_APPS.get(site, ""), "browser": b, "private": True}
 
+    m = re.match(r"^(?:google )?(chrome|firefox|edge|brave|opera|vivaldi) (?:mein|me|main|par|pe) (.+)$", t)
+    if m:
+        hit = instant(m.group(2), cfg)
+        if hit and hit[0] == "open_app" and hit[1]["name"] in tools._WEB_APPS:
+            return "open_url", {"url": tools._WEB_APPS[hit[1]["name"]], "browser": m.group(1)}
+        if hit and hit[0] == "play_youtube":
+            return "play_youtube", {**hit[1], "browser": m.group(1)}
+        return None                              # anything else inside a browser needs the AI
     m = (re.match(r"^(?:open|launch|start)\s+(.+)$", t)
          or re.match(rf"^(.+?)\s+{_OPEN_TAIL}$", t))
     if m:
         target = m.group(1).strip()
-        if target in _KNOWN:
+        target = tools.app_name(re.sub(r"^(?:mera|meri|mere|the|my) ", "", target))
+        if target in _KNOWN or tools.installed(target):
             return "open_app", {"name": target}
         return None
 
@@ -254,6 +264,10 @@ def instant(text: str, cfg: dict) -> tuple[str, dict] | None:
     if re.fullmatch(r"(mute|mute karo|mute kar do|awaaz band karo|awaz band karo)", t):
         return "set_volume", {"mute": True}
 
+    if re.fullmatch(r"(?:next|agla|agli)(?: wala| wali)? (?:song|video|gaana|gana)(?: (?:chalao|play karo|lagao|bajao|karo))?", t):
+        return "media_control", {"action": "next"}
+    if re.fullmatch(r"(?:song|gaana|gana|music|video)(?: ko)? (?:stop|pause|band|rok)(?: (?:karo|kar do|do))?", t):
+        return "media_control", {"action": "play_pause"}
     if re.fullmatch(r"(next|next song|agla gaana|agla gana|agla song|skip|skip karo)", t):
         return "media_control", {"action": "next"}
     if re.fullmatch(r"(previous|previous song|pichla gaana|pichla gana|pichla song)", t):

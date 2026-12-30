@@ -12,6 +12,7 @@ text written to trick it. So nothing here trusts the model's judgement:
 from __future__ import annotations
 
 import base64
+import difflib
 import io
 import json
 import os
@@ -194,10 +195,26 @@ def _exe(name: str) -> str | None:
 
 
 _start_apps: list[dict] = []
+# What speech recognition makes of some names.
+_HEARD = {"note per": "notepad", "note pad": "notepad", "not pad": "notepad", "you tube": "youtube",
+          "what's app": "whatsapp", "whats app": "whatsapp", "insta": "instagram", "fresh desk": "freshdesk",
+          "fire fox": "firefox", "crome": "chrome", "krom": "chrome", "calculater": "calculator"}
+
+
+def app_name(name: str) -> str:
+    n = re.sub(r"\s+", " ", name.strip().lower())
+    n = re.sub(r"\s+(app|application|software|program)$", "", n)
+    return _HEARD.get(n, n)
+
+
+def installed(name: str) -> bool:
+    """Is exactly this in the Start menu? Never waits: False until the list is loaded."""
+    n = name.replace(" ", "")
+    return any(a["Name"].lower().replace(" ", "") == n for a in _start_apps)
 
 
 def _find_start_app(name: str) -> dict | None:
-    """Best match among the apps in the Start menu."""
+    """Best match among the apps in the Start menu and the shortcuts on the desktop."""
     if not _start_apps:
         r = subprocess.run(["powershell", "-NoProfile", "-Command",
                             "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
@@ -205,29 +222,50 @@ def _find_start_app(name: str) -> dict | None:
                            capture_output=True, timeout=20, **_NO_WIN)
         _start_apps.extend(a for a in json.loads(r.stdout.decode("utf-8", "replace") or "[]")
                            if "uninstall" not in a["Name"].lower())
+        for d in (winutil.user_folder("desktop"), Path(os.environ.get("PUBLIC", "C:/Users/Public")) / "Desktop"):
+            if d.is_dir():
+                _start_apps.extend({"Name": f.stem.removesuffix(" - Shortcut"), "File": str(f)} for f in d.iterdir()
+                                   if f.suffix.lower() in (".lnk", ".url"))
     low = [(a["Name"].lower(), a) for a in _start_apps]
     for ok in (lambda n: n == name, lambda n: n.startswith(name),
                lambda n: len(name) >= 3 and re.search(rf"\b{re.escape(name)}", n)):
         hits = [a for n, a in low if ok(n)]
         if hits:
             return min(hits, key=lambda a: len(a["Name"]))
-    return None
+    # Misheard or run together: "photo shop", "zoom work place".
+    tight = lambda s: re.sub(r"[^a-z0-9]", "", s)
+    close = [(difflib.SequenceMatcher(None, tight(n), tight(name)).ratio(), i, a) for i, (n, a) in enumerate(low)]
+    best = max(close, default=None, key=lambda c: c[0])
+    return best[2] if best and best[0] >= .84 and len(tight(name)) >= 4 else None
 
 
-@tool("open_app", "Open an application or well-known website on the computer by name "
-      "(e.g. chrome, notepad, vs code, spotify, whatsapp, settings, youtube, gmail).",
-      {"name": _s("App or site name")}, ["name"])
-def open_app(name: str) -> str:
-    n = name.strip().lower()
+def _open_window(n: str, target: str):
+    """The window of an app that is already running, or None."""
+    want = _PROCESS.get(n) or (target or n).rstrip(":").replace(" ", "")
+    if not IS_WIN or len(want) < 4:
+        return None
+    return next((h for h in winutil.windows() if winutil.process(h).replace(" ", "") == want
+                 or winutil.title(h).lower() == n), None)
+
+
+@tool("open_app", "Open any application installed on this computer, or a well-known website, by name (e.g. chrome, "
+      "notepad, vs code, spotify, whatsapp, settings, youtube). An app that is already open is brought forward.",
+      {"name": _s("App or site name"),
+       "new_window": {"type": "boolean", "description": "Only when the user asks for another / a new window"}}, ["name"])
+def open_app(name: str, new_window: bool = False) -> str:
+    global _launch
+    n = app_name(name)
     if any(w in n for w in ("incognito", "inprivate", "private window", "private mode")):
         b = next((k for k in _BROWSERS if k in n), "chrome")
         return open_url("", b, True)
-    _launched(winutil.default_browser() if n in _WEB_APPS else
-              _PROCESS.get(n) or (_APP_ALIASES.get(n) or "").rstrip(":"))
     if n in _WEB_APPS:
-        webbrowser.open(_WEB_APPS[n])
-        return f"Opened {name} in the browser."
+        return open_url(_WEB_APPS[n])
     target = _APP_ALIASES.get(n)
+    running = None if new_window or n in ("explorer", "file explorer", "files") else _open_window(n, target)
+    if running and winutil.focus(running):
+        _launch = None                           # already in front: nothing to wait for
+        return f"Opened {name}: it was already running and is now in front."
+    _launched(_PROCESS.get(n) or (target or "").rstrip(":"))
     if not IS_WIN:
         subprocess.Popen(["xdg-open" if platform.system() == "Linux" else "open", "-a", target or n])
         return f"Opened {name}."
@@ -242,8 +280,11 @@ def open_app(name: str) -> str:
         return f"Opened {name}."
     app = _find_start_app(n)
     if not app:
-        return f"App not found: '{name}' is not installed on this computer."
-    subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app["AppID"]])
+        return f"App not found: '{name}' is not installed on this computer. If it is a website, use open_url."
+    if app.get("File"):
+        os.startfile(app["File"])
+    else:
+        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app["AppID"]])
     return f"Opened {app['Name']}."
 
 
@@ -284,18 +325,107 @@ def close_app(name: str) -> str:
 
 _BROWSERS = {"chrome": "chrome", "google chrome": "chrome", "edge": "msedge",
              "microsoft edge": "msedge", "msedge": "msedge", "firefox": "firefox",
-             "brave": "brave"}
+             "brave": "brave", "opera": "opera", "vivaldi": "vivaldi"}
 _PRIVATE_FLAG = {"chrome": "--incognito", "msedge": "--inprivate",
-                 "firefox": "-private-window", "brave": "--incognito"}
+                 "firefox": "-private-window", "brave": "--incognito",
+                 "opera": "--private", "vivaldi": "--incognito"}
 
 
-@tool("open_url", "Open a website, or a new browser window, in a chosen browser. Set private=true "
-      "for an incognito / InPrivate / private window (works with no URL too).",
+# Names of a site as they appear in its tab, where the address alone does not tell.
+_TAB_NAMES = {"mail.google.com": "gmail", "web.whatsapp.com": "whatsapp", "docs.google.com": "google docs",
+              "sheets.google.com": "google sheets", "drive.google.com": "google drive",
+              "calendar.google.com": "google calendar", "maps.google.com": "google maps", "x.com": "/ x"}
+_BLANK = re.compile(r"(new|naya) (incognito |inprivate |private )?tab|(mozilla )?firefox( private browsing)?|"
+                    r"google|about:blank|start page", re.I)
+
+
+# Here every page is a piece of work of its own: another one must not replace it.
+_OWN_TAB = re.compile(r"(docs|sheets|drive|mail)\.google\.com|(.+\.)?(notion\.(so|site)|figma\.com|canva\.com|"
+                      r"office\.com|sharepoint\.com|live\.com|chatgpt\.com|claude\.ai)")
+
+
+def _site(url: str) -> str:
+    """The word that names this site in a tab: https://www.youtube.com/x -> youtube."""
+    host = (urllib.parse.urlsplit(url).hostname or "").removeprefix("www.")
+    if host in _TAB_NAMES:
+        return _TAB_NAMES[host]
+    if host == "google.com" or host.endswith(".google.com") or re.fullmatch(r"[\d.]+|localhost", host):
+        return ""                                # too common a word, or no name at all
+    parts = [p for p in host.split(".") if p not in ("com", "co", "org", "net", "in", "io", "gov", "ac", "app", "dev")]
+    return parts[-1] if parts and len(parts[-1]) > 3 else ""
+
+
+def _go(hwnd, url: str) -> bool:
+    """Load `url` in the tab this browser window is showing."""
+    import pyautogui
+    if not winutil.focus(hwnd):
+        return False
+    bare = lambda s: re.sub(r"^https?://(www\.)?|/$", "", s.strip())
+    for _ in range(3):
+        pyautogui.hotkey("ctrl", "l")
+        time.sleep(0.12)
+        if winutil.foreground() != hwnd or not re.search(r"address|search|url", screen.focused()[0], re.I):
+            return False
+        pyautogui.hotkey("ctrl", "a")
+        _paste(url)
+        # The old address can survive, or the user types at the same moment: look before Enter.
+        if bare(screen.focused_text()) == bare(url) and winutil.foreground() == hwnd:
+            pyautogui.press("enter")
+            return True
+    pyautogui.press("esc", presses=2)
+    return False
+
+
+def _reuse(url: str, browser: str, tab: str) -> str | None:
+    """Go on in a tab that is already open. None: there is none, so open a new one."""
+    global _launch
+    if not IS_WIN or tab == "new":
+        return None
+    known = {browser} if browser else set(_BROWSERS.values())
+    wins = [h for h in winutil.windows() if winutil.process(h) in known][:4]
+    word, p = _site(url), urllib.parse.urlsplit(url)
+    if p.path not in ("", "/") and tab != "same" and _OWN_TAB.fullmatch(p.hostname or ""):
+        word = ""
+    for hwnd in wins:
+        try:
+            open_tabs = screen.tabs(hwnd)
+            hit = next((t for t in sorted(open_tabs, key=lambda t: not t[1]) if word and word in t[0].lower()), None)
+            now = next((t for t in open_tabs if t[1]), None)
+            if not hit and now and (tab == "same" or _BLANK.fullmatch(now[0].strip())):
+                hit = now
+                word = ""                        # not this site yet: it has to be loaded
+            if not hit:
+                continue
+            if not winutil.focus(hwnd):
+                continue
+            if not hit[1]:
+                screen.show_tab(hit)
+                time.sleep(0.15)
+            _launch = None
+            if word and p.path in ("", "/") and not p.query:
+                return f"Opened {url}: it was already open, and its tab is now in front."
+            if _go(hwnd, url):
+                return f"Opened {url} in the tab that was already open."
+        except Exception as e:                   # a browser that does not tell: a new tab always works
+            print(f"[tabs] {type(e).__name__}: {str(e)[:80]}", flush=True)
+    return None
+
+
+def _in_use() -> str:
+    """The browser the user is working in, or ""."""
+    p = winutil.process(winutil.target()) if IS_WIN else ""
+    return p if p in _BROWSERS.values() else ""
+
+
+@tool("open_url", "Open a website. If that site is already open, its tab is used again instead of opening another. "
+      "Set private=true for an incognito / InPrivate / private window (works with no URL too).",
       {"url": _s("URL or site; leave empty for a blank window"),
-       "browser": {"type": "string", "enum": ["default", "chrome", "edge", "firefox", "brave"],
-                   "description": "Which browser (default = system default; chrome if private)"},
+       "browser": {"type": "string", "enum": ["default", "chrome", "edge", "firefox", "brave", "opera", "vivaldi"],
+                   "description": "Only when the user names one (default = the one in use)"},
+       "tab": {"type": "string", "enum": ["auto", "new", "same"],
+               "description": "auto (default); new = the user asked for a new tab; same = load it in the current tab"},
        "private": {"type": "boolean", "description": "Open in incognito / private mode"}})
-def open_url(url: str = "", browser: str = "default", private: bool = False) -> str:
+def open_url(url: str = "", browser: str = "default", private: bool = False, tab: str = "auto") -> str:
     url = _web_url(url)
     # After reading a file or the screen, a long link could carry that text away.
     if ctx.private and url and re.search(r"[?#]|/[^/]{40,}", url) and not ctx.confirm(
@@ -303,8 +433,13 @@ def open_url(url: str = "", browser: str = "default", private: bool = False) -> 
                          "Check that this link does not contain private text."):
         return "The user declined; the link was not opened."
     b = _BROWSERS.get((browser or "").strip().lower())
+    if url and not private:
+        done = _reuse(url, b or "", tab)
+        if done:
+            return done
     if private and not b:
         b = "chrome"
+    b = b or _in_use()
     _launched(b or winutil.default_browser())
     if not b:
         webbrowser.open(url or "https://www.google.com")
@@ -351,11 +486,33 @@ def web_search(query: str) -> str:
                      for i, x in enumerate(items))
 
 
-@tool("play_youtube", "Find and play a video or song on YouTube.",
-      {"query": _s("What to play, e.g. 'lofi hip hop' or a song name")}, ["query"])
-def play_youtube(query: str) -> str:
-    url = None
+def _first_video(query: str) -> str | None:
+    """The first result on YouTube's search page: four times as fast as yt-dlp, which is the fallback."""
     try:
+        page = requests.get("https://www.youtube.com/results", params={"search_query": query}, timeout=4,
+                            headers={"Accept-Language": "en", "User-Agent": "Mozilla/5.0"}, cookies={"SOCS": "CAI"}).text
+        m = re.search(r'"videoRenderer":\{"videoId":"([\w-]{11})"(?:.{0,3000}?"title":\{"runs":\[\{"text":("(?:[^"\\]|\\.)*"))?', page, re.S)
+        if not m:
+            return None
+        url = f"https://www.youtube.com/watch?v={m.group(1)}"
+        ctx.emit("intel", {"kind": "video", "title": json.loads(m.group(2)) if m.group(2) else query,
+                           "url": url, "id": m.group(1)})
+        return url
+    except (requests.RequestException, ValueError):
+        return None
+
+
+@tool("play_youtube", "Find and play a video or song on YouTube (in the YouTube tab that is open, if there is one).",
+      {"query": _s("What to play, e.g. 'lofi hip hop' or a song name"),
+       "browser": _s("Only when the user names one: chrome, firefox, edge, brave, opera, vivaldi")}, ["query"])
+def play_youtube(query: str, browser: str = "") -> str:
+    named = _BROWSERS.get(browser.strip().lower(), "")
+    if named and not _exe(named):
+        return f"Browser not found: {browser} is not installed."
+    url = _first_video(query)
+    try:
+        if url:
+            raise StopIteration                  # found the quick way
         import yt_dlp
         with yt_dlp.YoutubeDL({"quiet": True, "skip_download": True,
                                "extract_flat": True, "noplaylist": True}) as ydl:
@@ -367,9 +524,14 @@ def play_youtube(query: str) -> str:
                                "url": url, "id": entry["id"]})
     except Exception:
         pass
-    _launched(winutil.default_browser())
-    webbrowser.open(url or "https://www.youtube.com/results?search_query="
-                    + urllib.parse.quote(query))
+    link = url or "https://www.youtube.com/results?search_query=" + urllib.parse.quote(query)
+    if not _reuse(link, named, "auto"):             # the YouTube tab that is open plays it
+        b = named or _in_use()
+        _launched(b or winutil.default_browser())
+        if b and _exe(b):
+            subprocess.Popen([_exe(b), link])
+        else:
+            webbrowser.open(link)
     return f"Playing '{query}' on YouTube." if url else f"Opened YouTube search for '{query}'."
 
 

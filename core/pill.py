@@ -282,9 +282,9 @@ class Pill:
         self._u.SetWindowPos(self.hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
     # -- what it looks like ----------------------------------------------------
-    def buttons(self, ask=None) -> dict[str, tuple[int, int, int, int]]:
+    def buttons(self, ask="now") -> dict[str, tuple[int, int, int, int]]:
         """CSS pixel boxes inside the visible shape."""
-        ask = ask or self.ask
+        ask = self.ask if ask == "now" else ask  # a frame being drawn keeps its own question
         w, h = CARD if ask else SIZE
         if ask:
             return {"no": (20, h - 56, 128, h - 18), "yes": (140, h - 56, w - 20, h - 18)}
@@ -320,7 +320,7 @@ class Pill:
         put(draw_face(px(64), state, col, self._smooth, now, blink, asleep), 6, 6 + math.sin(now * 2.2) * .8)
         label = LABELS.get(state) or ("Sun raha hoon" if self.open or not self.auto and state == "LISTENING"
                                       else f'"{self.nick.title()}" bolo' if self.auto else "Tap karke bolo")
-        buttons = self.buttons()
+        buttons = self.buttons(None)
         right = min(b[0] for n, b in buttons.items() if n != "mic")
         put(text_image(label, px(13.5), _mix(col, (255, 255, 255), .25), px(right - 64 - 80), 1, True), 80, 10)
         # Bars: the microphone while listening, a lively pattern while ROBOO itself talks.

@@ -2,19 +2,23 @@
 Voice in and out, independent of which AI is answering.
 
 Listening: sounddevice mic stream -> energy-based voice activity detection ->
-Google's free speech recogniser (via SpeechRecognition). No key needed.
-Speaking:  Microsoft Edge neural voices via edge-tts -> MP3 bytes, which the
-UI plays through Web Audio so the HUD can react to the actual waveform. When
-that service is slow or down, the page speaks with the PC's own voice instead.
+Google's free speech recogniser. The sound is sent WHILE you speak, so the text is
+there almost as soon as you stop. No key needed.
+Speaking:  Microsoft Edge neural voices (edge-tts) over one connection that stays
+open -> MP3 bytes, which the UI plays through Web Audio so the HUD can react to the
+waveform. Only when that service cannot be reached does the PC's own voice speak.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import http.client
+import json
 import queue
 import re
 import threading
 import time
+import urllib.parse
 from typing import Callable
 
 import numpy as np
@@ -37,7 +41,7 @@ LANGUAGES = [("en-IN", "English (India)"), ("hi-IN", "Hindi"), ("en-US", "Englis
              ("ta-IN", "Tamil"), ("te-IN", "Telugu"), ("mr-IN", "Marathi")]
 
 RATE = 16000
-BLOCK = 1600   # 100 ms
+BLOCK = 800    # 50 ms
 
 
 def clean_for_speech(text: str) -> str:
@@ -63,49 +67,242 @@ def split_sentences(text: str, max_parts: int = 4) -> list[str]:
 
 
 HINDI = re.compile(r"[\u0900-\u097F]")
-_edge_retry_at = [0.0]
+_FEMALE = ("en-IN-NeerjaNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural")
+# Said all the time: voiced once in advance, so they play without any wait.
+COMMON = ("Ho gaya.", "Done.", "Haan, boliye.", "Rok diya.", "Agla gaana.", "Volume kam kar diya.")
+
+
+_SISTER = {"en-IN-PrabhatNeural": "hi-IN-MadhurNeural", "hi-IN-MadhurNeural": "en-IN-PrabhatNeural",
+           "en-IN-NeerjaExpressiveNeural": "hi-IN-SwaraNeural", "hi-IN-SwaraNeural": "en-IN-NeerjaExpressiveNeural"}
+
+
+class _Line:
+    """One connection to the voice service that stays open. Opening one takes a second
+    or more; on an open one a sentence takes a fraction of that."""
+
+    def __init__(self):
+        self.session = self.ws = None
+        self.lock = asyncio.Lock()
+
+    async def _open(self) -> None:
+        import aiohttp
+        from edge_tts import communicate as c, constants as k
+        from edge_tts.drm import DRM
+        await self._close()
+        self.session = aiohttp.ClientSession(trust_env=True)
+        self.ws = await self.session.ws_connect(
+            f"{k.WSS_URL}&ConnectionId={c.connect_id()}&Sec-MS-GEC={DRM.generate_sec_ms_gec()}"
+            f"&Sec-MS-GEC-Version={k.SEC_MS_GEC_VERSION}",
+            compress=15, headers=DRM.headers_with_muid(k.WSS_HEADERS), ssl=c.SSL_CTX)
+        await self.ws.send_str(
+            f"X-Timestamp:{c.date_to_string()}\r\nContent-Type:application/json; charset=utf-8\r\n"
+            'Path:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{'
+            '"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},'
+            '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n')
+
+    async def _close(self) -> None:
+        ws, session, self.ws, self.session = self.ws, self.session, None, None
+        for x in (ws, session):
+            if x is not None:
+                try:
+                    await asyncio.wait_for(x.close(), 1)
+                except Exception:
+                    pass
+
+    async def _once(self, text: str, name: str) -> bytes:
+        import aiohttp
+        import edge_tts
+        from edge_tts import communicate as c
+        if self.ws is None or self.ws.closed:
+            await self._open()
+        cfg = edge_tts.Communicate("x", name).tts_config
+        await self.ws.send_str(c.ssml_headers_plus_data(
+            c.connect_id(), c.date_to_string(), c.mkssml(cfg, c.escape(c.remove_incompatible_characters(text)))))
+        out = bytearray()
+        async for m in self.ws:
+            if m.type == aiohttp.WSMsgType.BINARY:
+                n = int.from_bytes(m.data[:2], "big") + 2       # header length, header, sound
+                if b"Path:audio" in m.data[:n]:
+                    out += m.data[n:]
+            elif m.type == aiohttp.WSMsgType.TEXT and "Path:turn.end" in m.data:
+                break
+        if not out:
+            raise ConnectionError("no sound came back")
+        return bytes(out)
+
+    async def say(self, text: str, name: str) -> bytes:
+        async with self.lock:
+            try:
+                return await self._once(text, name)
+            except BaseException:                # also when the other line was quicker
+                asyncio.ensure_future(self._again())
+                raise
+
+    async def _again(self) -> None:
+        """A line that hung is replaced at once, so it is ready for the next sentence."""
+        async with self.lock:
+            try:
+                await asyncio.wait_for(self._open(), 5)
+            except Exception:
+                await self._close()
+
+
+class _Speaker:
+    HEDGE = 0.9          # seconds without an answer after which the other line is asked too
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self.lines: list[_Line] = []
+        self.used = 0.0
+        self.cache: dict[tuple[str, str], bytes] = {}
+        threading.Thread(target=self.loop.run_forever, daemon=True, name="speaker").start()
+
+    async def _say(self, text: str, name: str, limit: float) -> bytes:
+        self.lines = self.lines or [_Line(), _Line()]
+        end, jobs, error = time.time() + limit, set(), None
+        order = sorted(self.lines, key=lambda l: (l.lock.locked(), l.ws is None or l.ws.closed))
+        try:
+            for n in range(4):
+                # Now and then the service hangs on one voice: rather a sister voice than a robot.
+                voice = name if n < 2 else _SISTER.get(name, name)
+                jobs.add(asyncio.ensure_future(order[n % 2].say(text, voice)))
+                wait_until = min(end, time.time() + self.HEDGE) if n < 3 else end
+                while jobs and time.time() < wait_until:
+                    done, jobs = await asyncio.wait(jobs, timeout=wait_until - time.time(),
+                                                    return_when=asyncio.FIRST_COMPLETED)
+                    for d in done:
+                        if not d.exception():
+                            self.used = time.time()
+                            return d.result()
+                        error = d.exception()
+                if time.time() >= end:
+                    break
+            raise error or TimeoutError("the voice service does not answer")
+        finally:
+            for x in jobs:
+                x.cancel()
+
+    def say(self, text: str, name: str, limit: float = 6.0) -> bytes:
+        key = (name, text)
+        if key not in self.cache:
+            data = asyncio.run_coroutine_threadsafe(self._say(text, name, limit), self.loop).result(limit + 5)
+            if len(text) > 60:
+                return data
+            if len(self.cache) > 300:
+                self.cache.clear()
+            self.cache[key] = data
+        return self.cache[key]
+
+
+_speaker: _Speaker | None = None
+_speaker_lock = threading.Lock()
+
+
+def _get_speaker() -> _Speaker:
+    global _speaker
+    with _speaker_lock:
+        _speaker = _speaker or _Speaker()
+    return _speaker
+
+
+def _neural(text: str, voice: str) -> str:
+    """The voice that can say this text, in the chosen gender."""
+    female = voice in _FEMALE or "Swara" in voice
+    # An English voice returns no sound at all for Devanagari.
+    if HINDI.search(text) and not voice.startswith("hi-"):
+        return "hi-IN-SwaraNeural" if female else "hi-IN-MadhurNeural"
+    return {"en-IN-NeerjaNeural": "en-IN-NeerjaExpressiveNeural"}.get(voice, voice)
 
 
 def synthesize(text: str, voice: str) -> str | None:
-    """Base64 MP3 of `text`, or None: then the page uses the PC's own voice. Windows
-    has no Hindi voice by default, so Hindi script is worth waiting longer for."""
-    hindi = bool(HINDI.search(text))
-    if time.time() < _edge_retry_at[0] and not hindi:
-        return None
+    """Base64 MP3 of `text` in a human-sounding voice. None when the service cannot be
+    reached: then the page uses the PC's own voice."""
     text = clean_for_speech(text)
     if not text:
         return None
-    # An English voice returns no audio at all for Devanagari, so Hindi-script
-    # replies go to the Hindi voice of the same gender.
-    if re.search(r"[ऀ-ॿ]", text) and not voice.startswith("hi-"):
-        female = voice in ("en-IN-NeerjaNeural", "en-US-JennyNeural", "en-GB-SoniaNeural",
-                           "en-US-AvaNeural")
-        voice = "hi-IN-SwaraNeural" if female else "hi-IN-MadhurNeural"
     try:
-        import edge_tts
-
-        async def _run() -> bytes:
-            out = bytearray()
-            async for chunk in edge_tts.Communicate(text, voice).stream():
-                if chunk.get("type") == "audio":
-                    out += chunk["data"]
-            return bytes(out)
-
-        data = asyncio.run(asyncio.wait_for(_run(), 8 if hindi else 1.8))
-        return base64.b64encode(data).decode() if data else None
+        return base64.b64encode(_get_speaker().say(text, _neural(text, voice))).decode()
     except Exception as e:
-        print(f"[TTS] edge-tts failed: {type(e).__name__} {str(e)[:80]}")
-        _edge_retry_at[0] = time.time() + 120        # do not wait for it on every sentence
+        print(f"[TTS] {type(e).__name__} {str(e)[:80]}", flush=True)
         return None
+
+
+def warm_voice(voice: str, common: bool = False) -> None:
+    """Have the connection ready before the first word is needed. Returns at once."""
+    sp = _get_speaker()
+    if not common and time.time() - sp.used < 8:
+        return
+    sp.used = time.time()
+
+    def job():
+        try:
+            for t in COMMON if common else ("Hmm.",):
+                name = _neural(t, voice)
+                if not common:
+                    sp.cache.pop((name, t), None)
+                sp.say(t, name)
+        except Exception:
+            pass                                 # the real sentence will report it
+    threading.Thread(target=job, daemon=True).start()
+
+
+# ═══ listening ═══
+class _Hearing:
+    """One sentence on its way to the recogniser, piece by piece as it is spoken."""
+
+    def __init__(self, language: str, sofar: list[bytes]):
+        self.language, self.q = language, queue.Queue()
+        self.texts: list[str] | None = None      # best first; None = no answer yet
+        self.failed = False
+        for b in sofar:
+            self.q.put(b)
+        threading.Thread(target=self._run, daemon=True, name="hearing").start()
+
+    def finish(self) -> None:
+        self.q.put(None)
+
+    def _run(self) -> None:
+        conn = None
+        try:
+            from speech_recognition.recognizers import google
+            q = urllib.parse.urlencode({"client": "chromium", "lang": self.language, "pFilter": 0,
+                                        "key": google.create_request_builder(endpoint="").key})
+            conn = http.client.HTTPSConnection("www.google.com", timeout=8)
+            conn.putrequest("POST", "/speech-api/v2/recognize?" + q)
+            conn.putheader("Content-Type", f"audio/l16; rate={RATE}")
+            conn.putheader("Transfer-Encoding", "chunked")
+            conn.endheaders()
+            while (b := self.q.get(timeout=30)) is not None:
+                conn.send(b"%x\r\n" % len(b) + b + b"\r\n")
+            conn.send(b"0\r\n\r\n")
+            r = conn.getresponse()
+            body = r.read().decode("utf-8")
+            if r.status != 200:
+                raise ConnectionError(f"HTTP {r.status}")
+            self.texts = [a["transcript"].strip() for line in body.splitlines() if line.strip()
+                          for res in json.loads(line)["result"][:1]
+                          for a in res["alternative"] if a.get("transcript", "").strip()]
+        except Exception as e:
+            print(f"[Voice] live recognition failed: {type(e).__name__} {str(e)[:80]}", flush=True)
+            self.failed = True
+        finally:
+            if conn:
+                conn.close()
+
+
+# A sentence that stops on one of these is not finished: the speaker is thinking.
+_UNFINISHED = re.compile(r"(?:^|\s)(aur|and|phir|fir|then|to|ki|ke|ka|mein|me|par|ko|se|the|a|in|on|matlab|"
+                         r"और|फिर|कि|के|का|की|में|पर|को|से)$", re.I)
 
 
 class Listener:
     """Always-open mic that reports its level and hands over finished utterances."""
 
-    def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str, bool], None],
-                 on_state: Callable[[str], None], on_error: Callable[[str], None]):
+    def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str, bool, list], None],
+                 on_state: Callable[[str], None], on_error: Callable[[str], None],
+                 on_start: Callable[[], None] = lambda: None):
         self.on_level, self.on_text, self.on_state = on_level, on_text, on_state
-        self.on_error = on_error
+        self.on_error, self.on_start = on_error, on_start
         self.language = "en-IN"
         self.auto = False        # capture every utterance
         self.armed = False       # capture the next utterance only
@@ -116,7 +313,6 @@ class Listener:
         self._q: queue.Queue = queue.Queue()
         self._stream = None
         self._armed_at = 0.0
-        self._recognising = False
 
     # -- device ------------------------------------------------------------
     def _candidates(self):
@@ -168,9 +364,19 @@ class Listener:
         self.armed = False
 
     # -- VAD loop ----------------------------------------------------------
+    PAUSE = 6            # blocks of silence (0.3 s) after which the sentence may be over: ask for the text
+    SETTLED = 9          # 0.45 s: it is over, if the text is there
+    THINKING = 28        # 1.4 s: it is over although it ends in "aur"
+    LONGEST = 400        # 20 s
+
     def _loop(self):
-        floor, speaking, silence, frames, pre = 200.0, False, 0, [], []
-        last_level = 0.0
+        floor, loud, silence, peak = 200.0, 0, 0, 0.0
+        pre: list[bytes] = []
+        recent: list[float] = []                 # loudness of the last 1.5 s
+        frames: list[bytes] = []                 # the sentence so far; empty = nobody is speaking
+        hearing: _Hearing | None = None
+        asked = False                            # the recogniser was told that the sentence is over
+        last_level, last_sent = 0.0, 0.0
         while True:
             try:
                 raw = self._q.get(timeout=1.0)
@@ -179,61 +385,86 @@ class Listener:
             x = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
             rms = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
             level = min(1.0, rms / 4000.0)
-            if abs(level - last_level) > 0.01 or level > 0.02:
+            recent = (recent + [rms])[-30:]
+            if (abs(level - last_level) > 0.01 or level > 0.02) and time.time() - last_sent > .09:
                 self.on_level(0.0 if self.paused else level)
-                last_level = level
+                last_level, last_sent = level, time.time()
 
-            capturing = (self.auto or self.armed) and not self.paused
-            if self.armed and not speaking and time.time() - self._armed_at > 8:
+            if self.armed and not frames and time.time() - self._armed_at > 8:
                 self.armed = False                      # nobody spoke - give up
                 self.on_state("IDLE")
-            if speaking:
-                self.hearing = True
-            if not capturing:
-                self.hearing = self._recognising
+            if not (self.auto or self.armed) or self.paused:
+                if hearing and not asked:
+                    hearing.finish()
                 floor = 0.95 * floor + 0.05 * rms
-                speaking, frames, pre = False, [], []
+                hearing, frames, pre, loud, self.hearing = None, [], [], 0, False
                 continue
 
-            if not speaking:
-                pre = (pre + [raw])[-4:]
-                if rms > max(floor * 2.8, 200):
-                    speaking, silence, frames = True, 0, list(pre)
+            if not frames:
+                pre = (pre + [raw])[-10:]               # half a second: soft first sounds count
+                if rms > max(floor * 2.5, 90):
+                    loud += 1
                 else:
-                    floor = 0.95 * floor + 0.05 * rms
+                    loud, floor = 0, 0.97 * floor + 0.03 * rms
+                if loud >= 2:                           # not just a click of the mouse
+                    frames, silence, asked, self.hearing, peak = list(pre), 0, False, True, rms
+                    hearing = _Hearing(self.language, frames)
+                    self.on_start()
                 continue
 
             frames.append(raw)
-            silence = silence + 1 if rms < max(floor * 1.8, 140) else 0
-            if silence >= 5 or len(frames) > 200:        # 0.5 s pause or 20 s max
-                audio, speaking, frames, pre = b"".join(frames), False, [], []
-                if len(audio) > RATE * 2 * 0.4:
-                    pressed, self.armed = self.armed, False
-                    self._recognising = self.hearing = True
-                    threading.Thread(target=self._recognise, args=(audio, pressed),
-                                     daemon=True).start()
+            # Speech always has gaps. Without any for 1.5 s this is the room itself (a fan, traffic).
+            if len(recent) == 30:
+                floor = max(floor, min(recent))
+            peak = max(peak, rms)
+            quiet = rms < max(floor * 1.7, min(100, peak * .2))
+            silence = silence + 1 if quiet else 0
+            if asked and not quiet and rms > max(floor * 2.5, 90):
+                # Only a breath: go on, with everything said so far.
+                hearing, asked = _Hearing(self.language, frames), False
+                if len(frames) < self.LONGEST:
+                    continue
+            if not asked:
+                hearing.q.put(raw)
+                if silence >= self.PAUSE or len(frames) >= self.LONGEST:
+                    hearing.finish()
+                    asked = True
+            if not asked or (silence < self.SETTLED and len(frames) < self.LONGEST):
+                continue
+            if silence == self.SETTLED:
+                self.on_state("RECOGNISING")
+            if hearing.texts is None and not hearing.failed:
+                continue
+            texts = hearing.texts or []
+            if texts and silence < self.THINKING and len(frames) < self.LONGEST and _UNFINISHED.search(texts[0]):
+                continue
+            pressed, self.armed = self.armed, False
+            audio, broken = b"".join(frames), hearing.failed
+            hearing, frames, pre, loud = None, [], [], 0
+            threading.Thread(target=self._deliver, args=(texts, broken, audio, pressed), daemon=True).start()
 
-    def _recognise(self, audio: bytes, pressed: bool):
+    def _deliver(self, texts: list[str], broken: bool, audio: bytes, pressed: bool):
         """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""
-        self.on_state("RECOGNISING")
         try:
-            self._recognise_now(audio, pressed)
+            if broken:
+                texts = self._again(audio)
+            if texts:
+                self.on_text(texts[0], pressed, texts[1:])
+            else:
+                self.on_state("LISTENING" if self.auto else "IDLE")
         finally:
-            self._recognising = self.hearing = False
+            self.hearing = False
 
-    def _recognise_now(self, audio: bytes, pressed: bool):
+    def _again(self, audio: bytes) -> list[str]:
+        """The live connection broke: send the whole recording once more."""
         import speech_recognition as sr
         try:
             rec = sr.Recognizer()
-            rec.operation_timeout = 12
-            text = rec.recognize_google(sr.AudioData(audio, RATE, 2), language=self.language)
+            rec.operation_timeout = 10
+            return [rec.recognize_google(sr.AudioData(audio, RATE, 2), language=self.language)]
         except sr.UnknownValueError:
-            text = ""
+            return []
         except Exception as e:
             print(f"[Voice] recognition failed: {e}")
             self.on_error("Could not reach the speech service. Check the internet, or type instead.")
-            text = ""
-        if text.strip():
-            self.on_text(text.strip(), pressed)
-        else:
-            self.on_state("LISTENING" if self.auto else "IDLE")
+            return []

@@ -85,3 +85,34 @@ def find(wanted: str, among: list[Item], role: str = "") -> list[Item]:
     close = [(difflib.SequenceMatcher(None, _norm(i.name), w).ratio(), n, i) for n, i in enumerate(pool)]
     best = max(close, default=None, key=lambda c: c[0])
     return [best[2]] if best and best[0] >= .78 else []
+
+
+def tabs(hwnd) -> list[tuple[str, bool, object]]:
+    """(name, is it the one showing, element) of a browser window's own tabs."""
+    mod, ui = _uia()
+    req = ui.CreateCacheRequest()
+    for p in (_NAME, 30012, 30079):              # name, class, is selected
+        req.AddProperty(p)
+    found = ui.ElementFromHandle(hwnd).FindAllBuildCache(
+        mod.TreeScope_Descendants, ui.CreatePropertyCondition(_TYPE, 50019), req)
+    out = []
+    for i in range(found.Length):
+        e = found.GetElement(i)
+        # Web pages have "tabs" of their own; these are the browsers' classes.
+        if re.match(r"(Edge|Brave)?Tab(\b|$|[A-Z])|tabbrowser-tab", e.CachedClassName or ""):
+            out.append((e.CachedName or "", bool(e.GetCachedPropertyValue(30079)), e))
+    return out
+
+
+def show_tab(tab) -> None:
+    mod, _ = _uia()
+    tab[2].GetCurrentPattern(10010).QueryInterface(mod.IUIAutomationSelectionItemPattern).Select()
+
+
+def focused_text() -> str:
+    """What is written in the box the cursor is in ("" when it does not say)."""
+    try:
+        _, ui = _uia()
+        return str(ui.GetFocusedElement().GetCurrentPropertyValue(30045) or "")      # ValueValue
+    except Exception:
+        return ""

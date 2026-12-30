@@ -72,8 +72,8 @@ moment it arrives. Everyday commands ("chrome kholo", "volume 50") skip the AI e
 
 | Mode | On Claude | Voice |
 |---|---|---|
-| SUPER FAST | newest Claude Haiku | the PC's own voice (instant) |
-| FAST / MEDIUM / LOW | the model you chose, thinking a little / more / most | Microsoft neural voice; the PC's own when that is slow |
+| SUPER FAST | newest Claude Haiku | Microsoft neural voice |
+| FAST / MEDIUM / LOW | the model you chose, thinking a little / more / most | Microsoft neural voice |
 
 On Gemini, model `auto` lets the mode pick; any other model you choose is kept.
 
@@ -130,7 +130,7 @@ web/app.js           boot sequence, chat, voice playback, setup/settings, bridge
 **Flow:** you speak → the mic stream is cut into a sentence by energy-based voice detection →
 Google's free recogniser turns it into text → the chosen AI gets it along with the tool list →
 when the AI calls a tool, Python runs it and sends back the result → the final reply is shown in
-the comms log and turned into an MP3 by edge-tts → the page plays it through Web Audio, and the
+the comms log and turned into an MP3 over one open connection to edge-tts → the page plays it through Web Audio, and the
 analyser's frequency data drives the reactor, spectrum ring and waveform in real time.
 
 Settings are in `config/settings.json` (git-ignored; `%APPDATA%\ROBOO` for the .exe).

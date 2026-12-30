@@ -72,3 +72,12 @@ def strip_wake(text: str, name: str) -> str | None:
         if got == want or (len(want) >= 4 and difflib.SequenceMatcher(None, got, want).ratio() >= .8):
             return " ".join(words[i + size:])
     return None
+
+
+_HINGLISH = re.compile(r"\b(kholo|khol|karo|kar|kro|do|de|mein|hai|hain|ka|ki|ke|ko|aur|chalao|bajao|band|roko|"
+                       r"dabao|jao|wala|wali|gaana|gaane|mera|meri|mere|kya|nahi|abhi|ab|likho|dikhao|batao|"
+                       r"agla|agli|pichla|neeche|niche|upar|thoda|kam|badhao|chalu|usme|isme|sunao|lagao)\b", re.I)
+
+
+def is_hinglish(text: str) -> bool:
+    return bool(_DEVA.search(text) or _HINGLISH.search(text))
