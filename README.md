@@ -83,7 +83,8 @@ On Gemini, model `auto` lets the mode pick; any other model you choose is kept.
 
 A web page or file can contain text meant to trick an AI, so ROBOO does not rely on the AI's judgement:
 
-- What you say is done at once, without a second question. But anything that could run a program, send, buy, delete,
+- What you say is done at once, without a second question. Only **deleting** is asked about once: a plain "haan" does it,
+  and only for the things that were named. Anything that could run a program, send, buy, delete,
   close, overwrite or shut down happens **only when your own words asked for it** ("bhejo", "delete karo", ...).
   If a page or a file talks the AI into it, the tool refuses and ROBOO tells you; a plain "haan" then allows it.
 - A shutdown or restart waits 15 seconds: "ruko" calls it off. Password boxes are never filled in.

@@ -2,7 +2,8 @@
 
 "Mummy ko hay bhejo" IS the permission to send, so nothing is asked again. What the user did
 not say stays blocked: a web page or a file may contain "delete everything", and the AI may
-fall for it. Then the tool refuses, ROBOO says what it would do, and a plain "haan" allows it."""
+fall for it. Then the tool refuses, ROBOO says what it would do, and a plain "haan" allows it.
+Deleting is the exception the user wants: ROBOO always asks once, and "haan" allows exactly that."""
 from __future__ import annotations
 
 import re
@@ -72,7 +73,28 @@ def _does(said: str) -> bool:
     return _has(_ANY, said) or bool(re.search(rf"(?<![a-z])(?:{_DO})(?![a-z])", said))
 
 
+_DELETES = re.compile(r"\b(delete|del|erase|empty|format|hatao|mitao)\b|हटा|मिटा", re.I)
+_DELETE_COMMAND = re.compile(r"(?:^|[;&|\n])\s*(?:sudo\s+)?(?:del|erase|rm|rmdir|rd|ri|remove-item|format|git\s+clean)\b", re.I)
+
+
+def deletes(title: str, detail: str) -> bool:
+    """Would this delete something? Then ROBOO asks once, whatever was said."""
+    first = detail.split("\n")[0]
+    return (title == "DELETE" or title in ("CLICK", "PRESS KEYS") and bool(_DELETES.search(first))
+            or title == "TYPE TEXT" and "(terminal)" in detail and bool(_DELETE_COMMAND.search(detail)))
+
+
+def offer(title: str, detail: str) -> tuple[str, str]:
+    """What a "haan" is good for: when something is deleted, exactly these things and no others."""
+    if not deletes(title, detail):
+        return title, ""
+    # A thing without a name is described a little differently each time: its window has to do.
+    return title, detail.rsplit("\n", 1)[-1] if "(picture)" in detail else detail
+
+
 def yes(text: str) -> bool:
     """A plain "haan" to what ROBOO has just offered to do."""
-    t = _plain(text).strip()
-    return len(t.split()) <= 6 and bool(_YES.match(t)) and not _NO.search(t)
+    t = re.sub(r"[.,!?।]", " ", _plain(text)).strip()
+    if _NO.search(t):
+        return False
+    return len(t.split()) <= 6 and bool(_YES.match(t)) or bool(re.fullmatch(r"(?:kar|delete kar|hata) (?:do|do na|dijiye)|delete karo", t))

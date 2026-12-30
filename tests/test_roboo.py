@@ -190,7 +190,9 @@ class Tools(unittest.TestCase):
     def test_risky_file_changes_ask(self):
         d, _, run = self._files()
         with mock.patch.object(tools.files, "recycle") as bin_:
-            self.assertIn("Not done", run(action="delete", path="downloads/a.txt"))
+            out = run(action="delete", path="downloads/a.txt")
+            self.assertIn("Not done yet", out)
+            self.assertIn("a.txt", out)
             self.assertIn("Not done", run(action="move", path="downloads/*.txt", to="documents"))
             self.assertIn("Not done", run(action="rename", path="downloads/a.txt", to="a.bat"))
             self.assertIn("Not done", run(action="move", path="downloads/a.txt", to=str(ROOT / "elsewhere")))
@@ -581,17 +583,54 @@ class Turns(unittest.TestCase):
                 ("next video chalao", "CLICK", "Delete account  (button)")):
             self.assertFalse(ok(title, detail, said), (said, title))
 
-    def test_yes_allows_only_what_was_offered(self):
+    def _turn(self, text, *wants):
+        """One request; `wants` are the (title, detail) its tools ask permission for."""
+        got = []
+        class Says(providers.Session):
+            def turns(self): return 0
+            def run(inner, *a, **k):
+                got.extend(self.a.confirm(*w) for w in wants)
+                return "Theek hai."
+        self.a.session = None
+        with mock.patch.object(providers, "make_session", lambda c, s_, t: Says(c, s_, t)):
+            n = len(self.replies()) if [e for e in self.events if e["type"] == "chat" and e["role"] == "assistant"] else 0
+            self.a.submit(text)
+            end = time.time() + 5
+            while time.time() < end and len([e for e in self.events if e["type"] == "chat" and e["role"] == "assistant"]) <= n:
+                time.sleep(.01)
+        time.sleep(.05)
+        return got
+
+    def test_deleting_is_asked_about_once(self):
+        a, b, send = ("DELETE", "C:/a.txt"), ("DELETE", "C:/b.txt"), ("SEND WHATSAPP", "To: x")
+        self.assertEqual(self._turn("a.txt delete kar do", a), [False])       # even though it was asked for
+        self.assertEqual(self._turn("haan kar do", a, b, send), [True, False, False])
+        self.assertEqual(self._turn("haan", a), [False])                       # one yes, one time
+        self._turn("a aur b dono delete karo", a, b)
+        self.assertEqual(self._turn("haan", a, b), [True, True])               # one question for all
+        self._turn("a.txt delete kar do", a)
+        self._turn("nahi rehne do")
+        self.assertEqual(self._turn("haan", a), [False])
+        self._turn("a.txt delete kar do", a)
+        self._turn("aaj ka mausam batao yaar")                                 # talked about something else
+        self.assertEqual(self._turn("haan", a), [False])
+
+    def test_what_counts_as_deleting_and_as_yes(self):
+        for t, d, want in (("CLICK", "Delete  (button)\n\nWindow: Gmail", 1), ("PRESS KEYS", "shift + delete (terminal)\n\nWindow: x", 1),
+                           ("TYPE TEXT", "del a.txt (terminal)\n\nWindow: cmd", 1), ("TYPE TEXT", "dir & rmdir /s x (terminal)\n\nWindow: cmd", 1),
+                           ("TYPE TEXT", "delete the old plan\n\nWindow: Notes", 0), ("CLICK", "Send  (button)\n\nWindow: Delete old mail", 0),
+                           ("SEND WHATSAPP", "To: x\n\ndelete it", 0), ("PRESS KEYS", "enter\n\nWindow: x", 0)):
+            self.assertEqual(consent.deletes(t, d), bool(want), (t, d))
+        for t, want in (("haan", 1), ("Haan, kar do.", 1), ("हाँ", 1), ("delete kar do", 1), ("yes", 1), ("haan nahi ruko", 0),
+                        ("nahi", 0), ("mat karo", 0), ("report delete kar doon", 0), ("chrome kholo", 0)):
+            self.assertEqual(consent.yes(t), bool(want), t)
+
+    def test_a_yes_in_two_parts_still_counts(self):
         T = self.main.Turn
-        self.a._listen_to(T("is page ko padho", "voice"))
-        self.assertFalse(self.a.confirm("DELETE", "a.txt"))
+        self.a._offers = {("DELETE", "a.txt"): time.time()}
+        self.a._listen_to(T("haan", "voice"))                # dropped: the user went on talking
         self.a._listen_to(T("haan kar do", "voice"))
         self.assertTrue(self.a.confirm("DELETE", "a.txt"))
-        self.assertFalse(self.a.confirm("SEND WHATSAPP", "x"))
-        self.a._listen_to(T("haan", "voice"))                # said to nothing in particular
-        self.a._offer = None
-        self.a._listen_to(T("haan", "voice"))
-        self.assertFalse(self.a.confirm("DELETE", "a.txt"))
 
     def test_an_answer_to_a_question_keeps_the_request(self):
         T = self.main.Turn

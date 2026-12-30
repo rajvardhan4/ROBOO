@@ -118,7 +118,9 @@ opens something new, look with screen_items before the next click. Never fill in
 - Files: manage_files moves, copies, renames, deletes, makes folders and undoes ("wapas karo"). A rough \
 name is enough; if it answers that several match, ask {user} which one.
 - What {user} said is what you do: never ask "shall I?" or "are you sure?", call the tool. Do exactly that, with \
-their exact words for a message or a text, nothing added. Only when a tool answers that the user did not ask for \
+their exact words for a message or a text, nothing added. The one exception is deleting: call the tool \
+right away for everything that is to go, it then tells you to ask once ("report.pdf delete kar doon?"). Never say \
+something was deleted before the tool says so, and after a no leave it alone. Otherwise only when a tool answers that the user did not ask for \
 this, say in a few words what you would do; if they then say yes, call it again.
 - The job is done when the RESULT is there, not when a button was pressed. click tells you whether the \
 screen changed and what is in front now. If the goal is not reached yet (the right sheet, page or video is \
@@ -270,8 +272,8 @@ class Assistant:
         self._warmed = 0.0
         self._jobs: queue.Queue = queue.Queue()
         self._said = ""                            # the user's own words that count for what is done now
-        self._offer: tuple[str, float] | None = None    # refused because the user had not asked for it
-        self._allowed = ""
+        self._offers: dict[tuple, float] = {}      # what a "haan" would allow, and since when
+        self._allowed: set[tuple] = set()
         self._quiet_end = False                    # the last turn did its job without a word
         self._early: Turn | None = None            # started during a pause, waiting to hear that it was the end
         self.barged: str | None = None             # the speech the user is talking over
@@ -557,18 +559,21 @@ class Assistant:
 
     # -- the user's own words are the permission -------------------------------
     def confirm(self, title: str, detail: str) -> bool:
-        """May this be done? Yes when the user asked for it. Nothing is shown or asked here."""
-        if self._allowed == title or consent.asked_for(title, detail, self._said):
+        """May this be done? Yes when the user asked for it; deleting takes a "haan" as well.
+        Nothing is shown or asked here: the AI asks."""
+        what = consent.offer(title, detail)
+        if what in self._allowed or (not consent.deletes(title, detail)
+                                     and consent.asked_for(title, detail, self._said)):
             return True
-        self._offer = (title, time.time())
-        print(f"[consent] not asked for: {title}", flush=True)
+        self._offers[what] = time.time()
+        print(f"[consent] needs a yes: {title}", flush=True)
         return False
 
     def _listen_to(self, turn: Turn) -> None:
         """What the user has said counts for this turn; so does the request that a question
         from ROBOO was about ("mummy ko message karo" - "kya likhun?" - "hay")."""
-        offer, self._offer = self._offer, None
-        self._allowed = offer[0] if offer and time.time() - offer[1] < 120 and consent.yes(turn.text) else ""
+        now = time.time()
+        self._allowed = {w for w, at in self._offers.items() if now - at < 120} if consent.yes(turn.text) else set()
         last = history.load()[-1:]
         asked = last and last[0]["role"] == "assistant" and "?" in last[0]["text"] and not turn.fresh
         self._said = (f"{self._said} {turn.text}" if asked else turn.text)[-600:]
@@ -798,6 +803,7 @@ class Assistant:
             self.busy, self._turn = True, turn
             if len(turn.text.split()) > 1:
                 self.hinglish = hindi.is_hinglish(turn.text)
+            began, said = time.time(), self._said
             self._listen_to(turn)
             speech = turn.speech = Speech(self)
             speech.turn = turn
@@ -811,6 +817,7 @@ class Assistant:
             self.busy = False
             if turn.merged:                      # goes on as part of the next one
                 self._forget(turn)
+                self._said = said
                 if turn.shown:
                     self.emit("merge")
                 continue
@@ -822,6 +829,8 @@ class Assistant:
                 continue
             if turn.voice:
                 self._talk(True)
+            # Answered, or the talk went on to something else: an older question no longer counts.
+            self._offers = {w: at for w, at in self._offers.items() if at >= began}
             if turn.cancelled.is_set():
                 self.session = None              # its history ends mid-step
                 self.emit("speak_stop", {"id": speech.id})

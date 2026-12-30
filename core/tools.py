@@ -8,6 +8,7 @@ text written to trick it. So nothing here trusts the model's judgement:
 - whatever could run a program, send something, close something or change an
   existing file goes through ctx.confirm(): it happens only when the user's OWN
   words asked for it (core/consent.py), never because a page or file said so;
+  deleting something always takes one "haan" more;
 - ROBOO's own settings and common secret files cannot be read at all.
 """
 from __future__ import annotations
@@ -31,7 +32,7 @@ from typing import Callable
 import psutil
 import requests
 
-from core import config, files, memory, reminders, screen, winutil
+from core import config, consent, files, memory, reminders, screen, winutil
 
 IS_WIN = platform.system() == "Windows"
 _NO_WIN = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WIN else {}
@@ -724,9 +725,9 @@ def _aim(action: str, detail: str, needs_ok: bool) -> str | None:
         return "Could not type: no window is open to type into."
     title = winutil.title(hwnd)
     shell = winutil.process(hwnd) in _COMMAND_APPS
-    if (needs_ok or shell) and not ctx.confirm(
-            action, f"{detail}{' (terminal)' if shell else ''}\n\nWindow: {title or 'unknown'}"):
-        return "Not done, the user did not ask for this: nothing was typed."
+    what = f"{detail}{' (terminal)' if shell else ''}\n\nWindow: {title or 'unknown'}"
+    if (needs_ok or shell) and not ctx.confirm(action, what):
+        return _refused(action, what, "nothing was typed.")
     if not winutil.focus(hwnd):
         return f"Could not bring '{title}' to the front, so nothing was typed."
     return None
@@ -740,6 +741,14 @@ def _paste(text: str) -> None:
     pyautogui.hotkey("ctrl", "v")
     time.sleep(0.25)                          # the app reads the clipboard a little later
     pyperclip.copy(before)
+
+
+def _refused(title: str, detail: str, result: str) -> str:
+    """What the AI is told when ctx.confirm() said no."""
+    if consent.deletes(title, detail):
+        return ("Not done yet: deleting needs one yes. Ask the user now, in a few words and with the name, e.g. "
+                "'report.pdf delete kar doon?'. If they say yes, call this again exactly the same way.")
+    return f"Not done, the user did not ask for this: {result}"
 
 
 @tool("type_text", "Type text into the window the user is working in.",
@@ -882,8 +891,9 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
     title = winutil.title(hwnd)
     if (it.role == "picture" and not it.name.strip()) or _risky_label(it) \
             or _RISKY.search(target) or winutil.process(hwnd) in _COMMAND_APPS - {"explorer", "code", "cursor"}:
-        if not ctx.confirm("CLICK", f"{it.name}  ({it.role})\n\nWindow: {title}"):
-            return "Not done, the user did not ask for this: nothing was clicked."
+        what = f"{it.name}  ({it.role})\n\nWindow: {title}"
+        if not ctx.confirm("CLICK", what):
+            return _refused("CLICK", what, "nothing was clicked.")
     ctx.clear(*it.middle)
     before = _view(hwnd)
     if not winutil.is_at(hwnd, *it.middle):
@@ -1088,7 +1098,7 @@ def open_path(path: str) -> str:
 
 
 @tool("manage_files", "Move, copy, rename or delete files and folders, or make a new folder. "
-      "Delete puts them in the Recycle Bin. Never overwrites. 'undo' reverses "
+      "Delete puts them in the Recycle Bin, after one yes from the user. Never overwrites. 'undo' reverses "
       "the last move, rename or copy.",
       {"action": {"type": "string", "enum": ["move", "copy", "rename", "delete", "new_folder", "undo"]},
        "path": _s("The file or folder, e.g. downloads/report.pdf; downloads/*.pdf for all PDFs. "
@@ -1127,8 +1137,9 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
     inside = all(_in_user_folders(p) for p in found)
 
     if action == "delete":
-        if not ctx.confirm("DELETE", f"{listing}\n\n{len(found)} item(s), to the Recycle Bin."):
-            return "Not done, the user did not ask for this: nothing was deleted."
+        what = "\n".join(str(p) for p in found)
+        if not ctx.confirm("DELETE", what):
+            return f"{_refused('DELETE', what, '')} It would delete {len(found)} item(s): " + ", ".join(p.name for p in found[:5])
         left = files.recycle(found)
         if left:
             return f"Could not delete {left[0].name}: it is probably open in a program."
