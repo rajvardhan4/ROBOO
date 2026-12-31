@@ -333,6 +333,12 @@ class Listener:
         self._q: queue.Queue = queue.Queue()
         self._stream = None
         self._armed_at = 0.0
+        self.top = 300.0         # how loud this user is on this microphone (learned from what was understood)
+
+    def _louder(self, x: np.ndarray, top: float) -> bytes:
+        """Many laptops have the microphone turned down in Windows: lift a soft voice for the recogniser."""
+        gain = min(12.0, max(1.0, 2500 / max(top, 1)))
+        return (x * gain).clip(-32000, 32000).astype(np.int16).tobytes()
 
     @property
     def hearing(self) -> bool:
@@ -412,7 +418,7 @@ class Listener:
     LONGEST = 1800       # 90 s
 
     def _loop(self):
-        floor, loud, silence, peak = 200.0, 0, 0, 0.0
+        floor, loud, silence, peak = 12.0, 0, 0, 0.0
         pre: list[bytes] = []
         recent: list[float] = []                 # loudness of the last 1.5 s
         frames: list[bytes] = []                 # the current piece; empty = nobody is speaking
@@ -429,7 +435,9 @@ class Listener:
                 continue
             x = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
             rms = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
-            level = min(1.0, rms / 4000.0)
+            top = max(self.top, peak if frames else rms)
+            raw, level = self._louder(x, top), min(1.0, rms * max(1.0, min(12.0, 2500 / top)) / 4000.0)
+            low = min(90.0, max(30.0, self.top * .12))       # softer than this is not speech
             recent = (recent + [rms])[-30:]
             if (abs(level - last_level) > 0.01 or level > 0.02) and time.time() - last_sent > .09:
                 self.on_level(0.0 if self.paused else level)
@@ -450,7 +458,7 @@ class Listener:
 
             if not frames:
                 pre = (pre + [raw])[-10:]               # half a second: soft first sounds count
-                if rms > max(floor * 2.5, 90):
+                if rms > max(floor * 2.5, low):
                     loud += 1
                 else:
                     loud, floor = 0, 0.97 * floor + 0.03 * rms
@@ -472,7 +480,7 @@ class Listener:
             peak = max(peak, rms)
             quiet = rms < max(floor * 1.7, min(100, peak * .2))
             silence = silence + 1 if quiet else 0
-            if asked and not quiet and rms > max(floor * 2.5, 90) and total < self.LONGEST:
+            if asked and not quiet and rms > max(floor * 2.5, low) and total < self.LONGEST:
                 # Only a breath: go on. A short piece is heard again together with what follows
                 # (more exact); a long one is kept, so the text never gets slower with the length.
                 if len(frames) >= self.PIECE:
@@ -512,14 +520,14 @@ class Listener:
             hearing, frames, pre, done, loud = None, [], [], [], 0
             self._delivering += 1
             self.speaking = False
-            threading.Thread(target=self._deliver, args=(pieces, pressed), daemon=True).start()
+            threading.Thread(target=self._deliver, args=(pieces, pressed, peak), daemon=True).start()
 
     @staticmethod
     def _others(pieces: list[_Hearing], text: str) -> list[str]:
         """Other readings help with a short, unclear command; with a long text they only cost time."""
         return pieces[0].texts[1:] if len(pieces) == 1 and len(text) < 80 else []
 
-    def _deliver(self, pieces: list[_Hearing], pressed: bool):
+    def _deliver(self, pieces: list[_Hearing], pressed: bool, peak: float):
         """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""
         try:
             for h in pieces:
@@ -527,6 +535,7 @@ class Listener:
                     h.texts = self._again(h.audio)
             text = " ".join(h.texts[0] for h in pieces if h.texts)
             if text:
+                self.top = .5 * self.top + .5 * peak
                 self.on_text(text, pressed, self._others(pieces, text))
             else:
                 self.on_nothing()

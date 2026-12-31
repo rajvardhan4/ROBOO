@@ -60,10 +60,19 @@ from core.config import RES_DIR
 APP_NAME = "ROBOO"
 
 
-def system_prompt(cfg: dict) -> str:
+def system_prompt(cfg: dict, unfinished: list | tuple = ()) -> str:
     nick = cfg.get("nickname") or "Roboo"
     user = cfg.get("user_name") or "the user"
     address = cfg.get("call_me") or user
+    cut = "\n".join(f'- "{r["text"][:400]}" (steps so far: {r["done"][:400]})' for r in unfinished)
+    if cut:
+        cut = f"""When ROBOO was closed the last time, this was still unfinished:
+{cut}
+You have just asked {user} whether to finish it. "Haan", "wahi karo", "pehle wala kaam poora karo" mean: do \
+what is missing now, without repeating steps that are done. A message that was only started may have been \
+sent: look, or ask, before sending it again. Any other request has nothing to do with it: just do that.
+
+"""
     return f"""You are {nick}, a personal AI assistant that lives on {user}'s Windows computer - \
 in the spirit of JARVIS: quick, sharp and completely dependable.
 
@@ -160,7 +169,7 @@ Each user message starts with the current local date and time in square brackets
 {providers.CHANGES} {user}:
 {memory.as_prompt()}
 
-The latest messages before now (context only, already handled):
+{cut}The latest messages before now, also from before ROBOO was last closed (context only, already handled):
 {history.as_prompt()}"""
 
 
@@ -202,12 +211,14 @@ class Speech:
         if self.count == 0:
             self.hinglish = hindi.is_hinglish(spoken) or (self.hinglish and len(spoken.split()) < 5)
         self.a.said.append(spoken)
+        self.a.sound_until = max(self.a.sound_until, time.time() + 15)       # corrected when the sound is there
         seq, self.count = self.count, self.count + 1
         name = self.a.cfg.get("voice", "en-IN-PrabhatNeural")
 
         def job():
-            self.a.emit("speak", {"id": self.id, "seq": seq, "text": spoken, "voice": name,
-                                  "audio": voice.synthesize(spoken, name, self.hinglish)})
+            sound = voice.synthesize(spoken, name, self.hinglish)
+            self.a.sound_until += len(sound) / 8000 if sound else len(spoken) / 10
+            self.a.emit("speak", {"id": self.id, "seq": seq, "text": spoken, "voice": name, "audio": sound})
         threading.Thread(target=job, daemon=True).start()
 
     def end(self) -> bool:
@@ -223,7 +234,8 @@ class Turn:
     def __init__(self, text: str = "", source: str = "text", others: list | tuple = ()):
         self.text, self.source, self.others = text, source, list(others)[:3]    # others: what else the speech may have been
         self.voice, self.open = source in ("voice", "open"), source == "open"   # spoken; spoken without the name
-        self.heard_at = time.time()
+        self.id, self.heard_at = uuid.uuid4().hex[:8], time.time()
+        self.resumes = False                   # goes on with what was cut off when ROBOO closed
         self.cancelled = threading.Event()
         self.done = threading.Event()          # finished, or given up on
         self.gate: threading.Event | None = None    # not set yet: the user may still go on talking
@@ -264,6 +276,9 @@ class Turn:
         return self.open and self.reply.strip(" .") == "SKIP"
 
 
+_RESUME = re.compile(r"\b(pehle|pahle|pichh?l\w*|adh(?:oo|u)r\w*|wahi|baaki|baki|continue|resume|finish)\b")
+
+
 class Assistant:
     def __init__(self, api: "Api"):
         self.api = api
@@ -284,6 +299,11 @@ class Assistant:
         self.barged: str | None = None             # the speech the user is talking over
         self.hinglish = any(hindi.is_hinglish(m["text"]) for m in history.load()[-6:] if m["role"] == "user")
         self.busy = False
+        self.unfinished = history.take_open()      # cut off when ROBOO was closed the last time
+        self._leaving = False
+        self._invited = 0.0                        # ROBOO has just asked what to do: until then an answer needs no name
+        self._arm_after = False
+        self.sound_until = 0.0                     # by then everything said so far has surely been heard
         self.dock: dock.Dock | None = None
         self._talk_until = 0.0                     # until then the name is not needed
         self._talk_timer: threading.Timer | None = None
@@ -329,14 +349,30 @@ class Assistant:
         """The AI wants to close ROBOO: only when the user's words say so."""
         if not re.search(r"\b(band|bandh|off|quit|exit|close|shut|bye|alvida)\b", hindi.romanise(self._said).lower()):
             return "Not done, the user did not ask for this: still running."
+        if self._turn:
+            history.end(self._turn.id)
         self.leave()
         return "Closing now."
 
     def leave(self) -> None:
-        """Say goodbye and close."""
+        """Say goodbye and close. What is not finished stays noted for the next start."""
+        self._leaving = True
         loud = self.cfg.get("voice_enabled", True)
         self.say("Theek hai, bye.")
         threading.Timer(2.4 if loud else .4, self.api.win_close).start()
+
+    def welcome(self) -> None:
+        """ROBOO was opened: greet by name, ask what to do, and listen at once - no name needed."""
+        name, call = (self.cfg.get("user_name") or "").strip(), (self.cfg.get("call_me") or "").strip()
+        who = " ".join(w for w in (name[:1].upper() + name[1:], call if call.lower() != name.lower() else "") if w)
+        text = f"Haan ji {who}, boliye, kya karna hai?" if who else "Haan ji, boliye, kya karna hai?"
+        if self.unfinished:
+            text = f"Haan ji{' ' + who if who else ''}, pichla kaam adhoora reh gaya tha. Use poora karun, ya kuch aur karna hai?"
+        self._invited, self._arm_after = time.time() + self.TALK, True
+        self._talk(True)
+        self.say(text)
+        if not self.cfg.get("voice_enabled", True):
+            self.speech_over()
 
     def pill_prefs(self) -> None:
         if self.dock:
@@ -439,7 +475,7 @@ class Assistant:
             self.session = providers.make_session(
                 {**self.cfg, "model": model, "_think": md["think"], "_effort": md["effort"],
                  "_others": self._others, "_failed": self._failed},
-                system_prompt(self.cfg), tools.schemas())
+                system_prompt(self.cfg, self.unfinished), tools.schemas())
             self.session._mode = md["label"]
             self.emit("model", {"model": model, "mode": self.cfg.get("mode", "fast")})
         return self.session
@@ -619,7 +655,8 @@ class Assistant:
         """STOP: give up on the current turn, everything queued and any question."""
         while not self._jobs.empty():
             try:
-                self._jobs.get_nowait()
+                waiting = self._jobs.get_nowait()
+                self._leaving or history.end(waiting.id)
             except queue.Empty:
                 break
         turn = self._turn
@@ -662,9 +699,12 @@ class Assistant:
         from ROBOO was about ("mummy ko message karo" - "kya likhun?" - "hay")."""
         now = time.time()
         self._allowed = {w for w, at in self._offers.items() if now - at < 120} if consent.yes(turn.text) else set()
-        last = history.load()[-1:]
+        last = history.session()[-1:]
         asked = last and last[0]["role"] == "assistant" and "?" in last[0]["text"] and not turn.fresh
         self._said = (f"{self._said} {turn.text}" if asked else turn.text)[-600:]
+        if self.unfinished and (_RESUME.search(hindi.romanise(turn.text).lower()) or (not history.session() and consent.yes(turn.text))):
+            turn.resumes = True                  # those words of the user count again
+            self._said = " ".join([*(r["text"] for r in self.unfinished), turn.text])[-900:]
 
     # -- voice ---------------------------------------------------------------
     def _on_level(self, lv: float) -> None:
@@ -699,6 +739,8 @@ class Assistant:
             named = next((n for t in others if (n := hindi.strip_wake(t, nick)) is not None), None)
         if named is not None:
             return named, "voice"
+        if time.time() < self._invited:
+            return text, "voice"
         return (text, "open") if self._talking() else None
 
     def _on_early(self, text: str, pressed: bool, others: list) -> None:
@@ -808,6 +850,7 @@ class Assistant:
 
     def _on_heard(self, text: str, pressed: bool, others: list | tuple = ()) -> None:
         nick = self.cfg.get("nickname") or "Roboo"
+        self.emit("ear_min", {"min": round(max(.004, self.listener.top * .3 / 32768), 4)})
         if self.barged:
             if self._own_echo(text, True):
                 return self._on_nothing()
@@ -821,7 +864,8 @@ class Assistant:
             self._early = None                   # it was the end: what the AI has so far may come out
             if early.voice:
                 self._talk(True)
-            self._fresh = False
+            self._fresh, self._invited = False, 0.0
+            history.begin(early.id, early.text, early.open)
             self._show(early)
             return early.gate.set()
         self._drop_early()
@@ -835,6 +879,7 @@ class Assistant:
         if not mine:
             return self._on_mic_state("LISTENING")
         raw, (text, source) = text, mine
+        self._invited = 0.0
         if not text:                             # just the name: listen for the request
             self._talk(True)
             return self.listener.arm()
@@ -874,6 +919,7 @@ class Assistant:
         if fast.stop_command(text, nick) and tools.cancel_power():
             return self.say("Theek hai, rok diya.")
         if fast.quit_command(text, nick):
+            self._leaving = True
             self.stop()
             return self.leave()
         if self.busy and fast.stop_command(text, nick):
@@ -890,6 +936,7 @@ class Assistant:
                 self.cfg.get("voice", "")) else "Iske baad karta hoon."})
         new = Turn(text, source, others)
         new.fresh, self._fresh = self._fresh, False
+        history.begin(new.id, text, new.open)
         self._jobs.put(new)
 
     def _worker(self):
@@ -912,6 +959,7 @@ class Assistant:
                              name="turn").start()
             turn.done.wait()
             self.busy = False
+            self._leaving or history.end(turn.id)
             if turn.merged:                      # goes on as part of the next one
                 self._forget(turn)
                 self._said = said
@@ -938,6 +986,8 @@ class Assistant:
                 self.speech_over()
                 continue
             history.add(turn.text, turn.reply)
+            if turn.resumes or (len(turn.text.split()) < 5 and consent.no(turn.text)):
+                self.unfinished = []
             called = {n for n, _, _ in turn.tools}
             if fast.to_keep(turn.text) and "remember" not in called:
                 tools.remember(turn.text, True)  # the AI forgot to: keep the user's own words
@@ -976,8 +1026,11 @@ class Assistant:
             self._silent_at = time.time()
         if not self.barged:
             self.listener.resume()
-        if not self.busy:
+        if self._arm_after and not self.listener.auto and self.listener.ok:
+            self.listener.arm()                  # the answer to the greeting
+        elif not self.busy:
             self.state("LISTENING" if self.listener.auto else "IDLE")
+        self._arm_after = False
 
     def _do_turn(self, turn: Turn, text: str) -> None:
         try:
@@ -1021,7 +1074,9 @@ class Assistant:
         t0 = time.time()
         if self.dock and (name in ON_SCREEN or not self.dock.in_sight()):
             self.dock.shrink()                   # out of the way, still in sight
+        history.step(turn.id, f"{name}({brief})")
         out = tools.execute(name, args)
+        history.step(turn.id, f"{name}({brief})", "failed" if fast.failed(out) else "done")
         turn.tools.append((name, args, out))
         ok = not fast.failed(out)
         if turn.cancelled.is_set():
@@ -1169,6 +1224,9 @@ class Api:
             was, muted = muted, winutil.mic_muted()
             if self._assistant.dock:
                 self._assistant.dock.pill.muted = muted
+            if self._assistant.listener.paused and time.time() > self._assistant.sound_until + 5:
+                print("[Voice] the page did not say that it finished speaking: listening again", flush=True)
+                self._assistant.speech_over()
             if muted and not was:
                 self.push({"type": "notice", "title": "MICROPHONE", "message": "Mic Windows mein mute hai, isliye sun nahi sakta. Unmute karo."})
             elif was and not muted:
@@ -1185,7 +1243,7 @@ class Api:
             "presets": {k: {"label": v["label"], "base": v["base"], "model": v["model"]}
                         for k, v in providers.PRESETS.items()},
             "voices": voice.VOICES, "languages": voice.LANGUAGES,
-            "memory": memory.facts(), "chat": history.load(), "version": config.VERSION,
+            "memory": memory.facts(), "chat": history.session(), "version": config.VERSION,
             "mic": {"ok": self._assistant.listener.ok,
                     "device": self._assistant.listener.device_name},
             "tools": [t["name"] for t in tools.schemas()],
@@ -1271,12 +1329,7 @@ class Api:
         return memory.facts()
 
     def greet(self):
-        cfg = config.load()
-        h = time.localtime().tm_hour
-        part = "morning" if h < 12 else "afternoon" if h < 17 else "evening"
-        user = cfg.get("call_me") or cfg.get("user_name") or ""
-        text = f"Good {part}{', ' + user if user else ''}."
-        threading.Thread(target=self._assistant.say, args=(text,), daemon=True).start()
+        threading.Thread(target=self._assistant.welcome, daemon=True).start()
 
     def stats(self):
         now = time.time()

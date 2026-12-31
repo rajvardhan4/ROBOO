@@ -93,6 +93,10 @@ def offer(title: str, detail: str) -> tuple[str, str]:
     return title, detail.rsplit("\n", 1)[-1] if "(picture)" in detail else detail
 
 
+def no(text: str) -> bool:
+    return bool(_NO.search(_plain(text)))
+
+
 def yes(text: str) -> bool:
     """A plain "haan" to what ROBOO has just offered to do."""
     t = re.sub(r"[.,!?।]", " ", _plain(text)).strip()

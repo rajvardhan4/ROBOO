@@ -50,6 +50,7 @@ const NX = {
   on(ev) {
     switch (ev.type) {
       case "state": this.setState(ev.state); break;
+      case "ear_min": if (!EAR.set) { EAR.set = true; EAR.min = Math.min(EAR.min, ev.min); } break;
       case "chat": this.addMsg(ev.role, ev.text, ev.source); break;
       case "task": this.task(ev); break;
       case "intel": this.intel(ev); break;

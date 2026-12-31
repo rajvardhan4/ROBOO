@@ -357,7 +357,7 @@ class Dragging(unittest.TestCase):
 class Hearing(unittest.TestCase):
     """The listener with a pretend microphone and recogniser."""
 
-    def _hear(self, loud, texts):
+    def _hear(self, loud, texts, volume=1.0):
         import numpy as np
         from core import voice
         got, made = [], []
@@ -377,7 +377,7 @@ class Hearing(unittest.TestCase):
         lis.auto = True
         wave = (np.sin(np.arange(voice.BLOCK) * .3) * 6000).astype(np.int16)
         for on in loud:
-            lis._q.put((wave if on else wave // 300).tobytes())
+            lis._q.put(((wave * volume).astype(np.int16) if on else wave // 6000).tobytes())
         with mock.patch.object(voice, "_Hearing", Fake):
             threading.Thread(target=lis._loop, daemon=True).start()
             done.wait(1.5)
@@ -399,6 +399,15 @@ class Hearing(unittest.TestCase):
     def test_unfinished_sentence_waits_longer(self):
         got, _ = self._hear([0] * 9 + [1] * 12 + [0] * 26 + [1] * 12 + [0] * 20, [["chrome kholo aur"], ["chrome kholo aur hello likho"]])
         self.assertEqual(got, ["chrome kholo aur hello likho"])
+
+    def test_a_soft_voice_is_heard_and_made_louder(self):
+        import numpy as np
+        from core import voice
+        lis = voice.Listener(*[lambda *a: None] * 4)
+        soft = np.full(800, 60, np.float32)
+        self.assertGreater(np.frombuffer(lis._louder(soft, 60), np.int16).max(), 600)
+        self.assertLessEqual(np.frombuffer(lis._louder(np.full(800, 9000, np.float32), 9000), np.int16).max(), 9000)
+        self.assertEqual(self._hear([0] * 9 + [1] * 12 + [0] * 24, [["chrome kholo"]], .013)[0], ["chrome kholo"])      # rms 55
 
     def test_a_click_is_not_speech(self):
         self.assertEqual(self._hear(([0] * 9 + [1]) * 3 + [0] * 12, [["x"]]), ([], 0))
@@ -882,6 +891,63 @@ class Turns(unittest.TestCase):
             leave.assert_called_once()
             a.submit("band ho jao", "voice")
             self.assertEqual(leave.call_count, 2)
+
+    def test_opening_greets_by_name_and_listens_without_it(self):
+        config.save({"user_name": "raj", "call_me": "Sir"})
+        a = self.a
+        a.reset()
+        a.listener.auto = True
+        history.clear()
+        self.assertIsNone(a._for_me("youtube kholo", False, []))
+        a.welcome()
+        self.assertEqual(self.replies(), ["Haan ji Raj Sir, boliye, kya karna hai?"])
+        self.assertEqual(a._for_me("youtube kholo", False, []), ("youtube kholo", "voice"))
+        with mock.patch.object(a, "submit") as submit:
+            a._on_heard("youtube kholo", False)
+            self.assertEqual(submit.call_args.kwargs["source"], "voice")
+            a._on_heard("aur ek gaana chalao", False)
+            self.assertEqual(submit.call_args.kwargs["source"], "open")          # from here on the AI judges
+        config.save({"user_name": "", "call_me": ""})
+
+    def test_work_cut_off_by_closing_is_known_at_the_next_start(self):
+        history.clear()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        asked, ai = self._script([("open_app", {"name": "x"})], [("send_whatsapp", {"contact": "Mummy"})])
+        with ai, mock.patch.object(tools, "execute", lambda n, a: "ok" if n == "open_app" else (release.wait(5), "ok")[1]):
+            self.a.submit("excel kholo aur dekh kar mummy ko message karo")
+            for _ in range(100):
+                if "send_whatsapp" in str(history._open()):
+                    break
+                time.sleep(.02)
+            with mock.patch.object(self.a.api, "win_close"):
+                self.a.submit("band ho jao")                                    # closes in the middle of it
+            time.sleep(.1)
+            b = self.main.Assistant(mock.Mock(push=self.events.append))
+            self.assertEqual([r["text"] for r in b.unfinished], ["excel kholo aur dekh kar mummy ko message karo"])
+            self.assertIn("open_app(name=x): done", b.unfinished[0]["done"])
+            self.assertIn("send_whatsapp(contact=Mummy): started", b.unfinished[0]["done"])
+            self.assertIn("still unfinished", self.main.system_prompt(b.cfg, b.unfinished))
+            self.assertEqual(history._open(), {})
+            self.assertIn("closed before this was finished", history.as_prompt())
+        history._session.clear()
+        b.welcome()
+        self.assertIn("adhoora", self.replies(1)[-1])
+        t = self.main.Turn("haan", "voice")
+        b._listen_to(t)
+        self.assertTrue(t.resumes and b.confirm("SEND WHATSAPP", "To: Mummy"))
+        history.clear()
+
+    def test_finished_and_stopped_work_is_not_offered_again(self):
+        history.clear()
+        with mock.patch.object(tools, "execute", lambda n, a: "ok"), self._ai("TOOL", "DONE"):
+            self.a.submit("ek kaam karo aur phir doosra")
+            self.replies()
+        time.sleep(.1)
+        self.assertEqual(history.take_open(), [])
+        history.begin("x", "gaane ke bol", overheard=True)
+        self.assertEqual(history.take_open(), [])
+        history.clear()
 
     def test_overheard_talk_starts_nothing(self):
         self.a._on_early("computer band karo", False, [])
