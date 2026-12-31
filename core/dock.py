@@ -62,6 +62,10 @@ class Dock:
             self._hwnd = next((h for h in winutil._windows() if winutil.is_ours(h) and winutil.title(h) == self.title), None)
         return self._hwnd
 
+    def in_sight(self) -> bool:
+        """The user is looking at the full window."""
+        return not self.mini and winutil.foreground() == self.hwnd
+
     # -- geometry ------------------------------------------------------------
     def _area(self, x: int, y: int) -> tuple:
         """The free part (no taskbar) of the monitor at x, y."""

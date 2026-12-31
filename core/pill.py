@@ -1,13 +1,10 @@
-"""The small window: a see-through layered window drawn here, pixel by pixel, so its edges are
-smooth on any background (a web page's window can only be cut out with jagged edges).
-
-The face is ROBOO's logo as a cartoon: a gold ring, a dark visor, the blue triangle on the
-forehead. It blinks, looks around while thinking, talks, and the bars follow the microphone."""
+"""The small window: a glass sphere full of plasma that floats above all other windows, bars under
+it that follow the voice. No words: ROBOO speaks. Only with its voice switched off are its
+answers written here."""
 from __future__ import annotations
 
 import ctypes
 import math
-import random
 import re
 import threading
 import time
@@ -16,34 +13,26 @@ from functools import lru_cache
 from typing import Callable
 
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from core import winutil
+from core import layer, winutil
+from core.layer import BitmapInfo
+from core.orb import Orb
 
-SIZE = (344, 76)               # CSS pixels, without the glow around it
+SIZE, WORDS = (190, 176), 62    # units; more height for answers when the voice is off, without the glow around it
+UNIT = .7                                        # CSS pixels per unit: how big all of it is on the screen
 EDGE = 14                                        # room for the glow
+BALL = (94, 68, 62)                              # the sphere: middle and radius
 SS = 3                                           # drawn this much bigger, then scaled down
-COLOURS = {"LISTENING": (52, 245, 160), "RECOGNISING": (255, 190, 60), "THINKING": (255, 190, 60),
-           "PROCESSING": (255, 150, 50), "SPEAKING": (90, 190, 255)}
-CALM = (70, 205, 255)
-LABELS = {"RECOGNISING": "Samajh raha hoon", "THINKING": "Soch raha hoon",
-          "PROCESSING": "Kaam ho raha hai", "SPEAKING": "Bol raha hoon"}
+COLOURS = {"LISTENING": (52, 235, 190), "RECOGNISING": (255, 190, 60), "THINKING": (190, 130, 255),
+           "PROCESSING": (255, 165, 60), "SPEAKING": (90, 190, 255)}
+CALM, MUTED = (60, 130, 255), (255, 70, 80)      # red glass: the microphone is off in Windows
 BUSY = ("THINKING", "PROCESSING", "RECOGNISING")
-
-_LRESULT = ctypes.c_ssize_t
-_PROC = ctypes.WINFUNCTYPE(_LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM) \
-    if winutil.IS_WIN else None
+BARS = 25
 
 
 def _mix(a, b, t):
     return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
-
-
-class _BitmapInfo(ctypes.Structure):
-    _fields_ = [("size", wintypes.DWORD), ("w", wintypes.LONG), ("h", wintypes.LONG), ("planes", wintypes.WORD),
-                ("bits", wintypes.WORD), ("compression", wintypes.DWORD), ("image", wintypes.DWORD),
-                ("x", wintypes.LONG), ("y", wintypes.LONG), ("used", wintypes.DWORD), ("important", wintypes.DWORD),
-                ("colours", wintypes.DWORD * 3)]
 
 
 # ── drawing ──────────────────────────────────────────────────────────────────
@@ -68,7 +57,7 @@ def _windows_text(text: str, size: int, colour: tuple, width: int, lines: int, b
     g.SetTextColor.argtypes = g.SetBkColor.argtypes = [H, wintypes.DWORD]
     u.DrawTextW.argtypes = [H, wintypes.LPCWSTR, ctypes.c_int, ctypes.c_void_p, wintypes.UINT]
     w, h = width + 4, round(size * 1.45) * lines + 4
-    info, bits = _BitmapInfo(40, w, -h, 1, 32), ctypes.c_void_p()
+    info, bits = BitmapInfo(40, w, -h, 1, 32), ctypes.c_void_p()
     dc = g.CreateCompatibleDC(None)
     bmp = g.CreateDIBSection(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
     font = g.CreateFontW(-size, 0, 0, 0, 700 if bold else 400, 0, 0, 0, 1, 0, 0, 4, 0, "Nirmala UI")  # 4 = smooth
@@ -122,133 +111,45 @@ def text_image(text: str, size: int, colour: tuple, width: int, lines: int = 1, 
     return img
 
 
-@lru_cache(48)
-def _body(w: int, h: int, edge: int, radius: int, colour: tuple, k: float) -> Image.Image:
-    """Glow, dark glass and a lit border."""
-    W, H = w + 2 * edge, h + 2 * edge
-    shape = Image.new("L", (W * SS, H * SS), 0)
-    box = [edge * SS, edge * SS, (edge + w) * SS - 1, (edge + h) * SS - 1]
-    ImageDraw.Draw(shape).rounded_rectangle(box, radius * SS, fill=255)
-    line = max(2, round(1.6 * k * SS))
-    inner = Image.new("L", shape.size, 0)
-    ImageDraw.Draw(inner).rounded_rectangle([box[0] + line, box[1] + line, box[2] - line, box[3] - line],
-                                            radius * SS - line, fill=255)
-    shape, inner = (m.resize((W, H), Image.LANCZOS) for m in (shape, inner))
-    out = Image.new("RGBA", (W, H), (*colour, 0))
-    out.putalpha(shape.filter(ImageFilter.GaussianBlur(edge * .42)).point(lambda v: round(v * .5)))
-    # border: brighter at the top left, like light falling on glass
-    yy, xx = np.mgrid[0:H, 0:W]
-    t = np.clip(1 - (xx / W * .6 + yy / H * .7), 0, 1)[..., None]
-    rim = np.array(colour) * (.62 + .38 * t) + 255 * .35 * t ** 2
-    glass = np.array([5, 13, 24]) * (1 - .20 * t) + np.array(colour) * (.05 + .17 * t ** 1.5)
-    m = np.asarray(inner)[..., None] / 255
-    px = np.clip(rim * (1 - m) + glass * m, 0, 255).astype("uint8")
-    face = Image.fromarray(px, "RGB").convert("RGBA")
-    face.putalpha(shape)
-    out.alpha_composite(face)
-    return out
-
-
-@lru_cache(4)
-def _head(n: int) -> Image.Image:
-    """The parts of the robot's head that do not move, n x n."""
-    q = n * SS
-    img = Image.new("RGBA", (q, q), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    c, R = q / 2, q * .47
-    ring = lambda r, fill: d.ellipse([c - r, c - r, c + r, c + r], fill=fill)
-    ring(R, (92, 48, 10, 255))                                   # dark outline: the cartoon look
-    ring(R * .955, (255, 196, 74, 255))
-    d.pieslice([c - R * .955, c - R * .955, c + R * .955, c + R * .955], 20, 200, fill=(233, 150, 38, 255))
-    for i in range(8):                                           # the notches of the logo's ring
-        a = math.radians(i * 45 + 22.5)
-        x, y = math.cos(a), math.sin(a)
-        d.line([c + x * R * .76, c + y * R * .76, c + x * R * .97, c + y * R * .97], fill=(92, 48, 10, 255), width=round(q * .022))
-    d.arc([c - R * .87, c - R * .87, c + R * .87, c + R * .87], 200, 285, fill=(255, 240, 190, 255), width=round(q * .026))
-    ring(R * .775, (92, 48, 10, 255))
-    ring(R * .735, (12, 24, 62, 255))
-    d.ellipse([c - R * .60, c - R * .70, c + R * .60, c + R * .12], fill=(26, 48, 112, 255))
-    d.ellipse([c - R * .66, c - R * .52, c + R * .66, c + R * .62], fill=(12, 24, 62, 255))
-    t = R * .17                                                  # the triangle on the forehead
-    y = c - R * .47
-    d.polygon([(c - t, y - t * .6), (c + t, y - t * .6), (c, y + t * .95)], fill=(214, 244, 255, 255))
-    d.polygon([(c - t * .45, y - t * .28), (c + t * .45, y - t * .28), (c, y + t * .4)], fill=(40, 120, 235, 255))
-    return img.resize((n, n), Image.LANCZOS)
-
-
-def draw_face(n: int, state: str, colour: tuple, level: float, now: float, blink: float, asleep: bool) -> Image.Image:
-    """The head with eyes and mouth for this moment. `blink`: 1 = open, 0 = shut."""
-    q = n * SS
-    lay = Image.new("RGBA", (q, q), (0, 0, 0, 0))
-    d = ImageDraw.Draw(lay)
-    c, R = q / 2, q * .47
-    glow = _mix(colour, (255, 255, 255), .45)
-    look = math.sin(now * 2.6) * R * .10 if state in ("THINKING", "PROCESSING") else math.sin(now * .7) * R * .025
-    up = -R * .05 if state == "THINKING" else 0
-    ey, ew = c - R * .03 + up, R * .135
-    eh = R * (.215 if state == "LISTENING" else .19) * (1 + .25 * level)
-    for side in (-1, 1):
-        ex = c + side * R * .30 + look
-        if asleep:
-            d.arc([ex - ew, ey - ew * .7, ex + ew, ey + ew * .9], 15, 165, fill=glow, width=round(q * .026))
-        elif state == "PROCESSING" and blink > .5:               # busy: determined half-moons
-            d.pieslice([ex - ew * 1.1, ey - eh, ex + ew * 1.1, ey + eh], 0, 180, fill=glow)
-        else:
-            h = max(q * .012, eh * blink)
-            d.ellipse([ex - ew, ey - h, ex + ew, ey + h], fill=glow)
-            if blink > .7:
-                s = ew * .38
-                d.ellipse([ex - s * .1 - ew * .3, ey - h * .62, ex - ew * .3 + s, ey - h * .62 + s * 1.1], fill=(255, 255, 255, 255))
-    my = c + R * .36
-    if state == "SPEAKING":
-        o = R * (.05 + .13 * abs(math.sin(now * 9.5) * math.sin(now * 5.3 + 1)))
-        d.rounded_rectangle([c - R * .19, my - o, c + R * .19, my + o], o, fill=glow)
-    elif state in BUSY:
-        d.rounded_rectangle([c - R * .10 + look * .5, my - R * .025, c + R * .10 + look * .5, my + R * .025], R * .025, fill=glow)
-    else:
-        d.arc([c - R * .20, my - R * .22, c + R * .20, my + R * .08], 25, 155, fill=glow, width=round(q * .028))
-    lay = lay.resize((n, n), Image.LANCZOS)
-    head = _head(n).copy()
-    soft = lay.filter(ImageFilter.GaussianBlur(n * .035))        # the eyes shine
-    head.paste(soft, (0, 0), ImageChops.multiply(soft.getchannel("A"), head.getchannel("A")))
-    head.alpha_composite(lay)
-    return head
-
-
-def draw_bars(w: int, h: int, values: list[float], colour: tuple) -> Image.Image:
-    img = Image.new("RGBA", (w * SS, h * SS), (*colour, 0))
-    d = ImageDraw.Draw(img)
-    step = w * SS / len(values)
-    for i, v in enumerate(values):
-        t = step * .29
-        half = max(t, v * h * SS / 2)
-        x = step * (i + .5)
-        d.rounded_rectangle([x - t, h * SS / 2 - half, x + t, h * SS / 2 + half - 1], t,
-                            fill=(*_mix(colour, (255, 255, 255), min(.6, v * .7)), round(120 + 135 * min(1, v * 1.6))))
+@lru_cache(24)
+def _plate(w: int, h: int, colour: tuple, k: float) -> Image.Image:
+    """Dark glass behind the words, so they can be read on any background."""
+    img = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rounded_rectangle([0, 0, w * SS - 1, h * SS - 1], min(h / 2, 15 * k) * SS, fill=(7, 12, 30, 222),
+                                          outline=(*colour, 170), width=max(1, round(1.1 * k * SS)))
     return img.resize((w, h), Image.LANCZOS)
 
 
+def draw_bars(w: int, h: int, values: list[float]) -> Image.Image:
+    """The voice: cyan in the middle, pink towards the ends, each bar with a soft light."""
+    img = Image.new("RGBA", (w * SS, h * SS), (90, 170, 255, 0))
+    d = ImageDraw.Draw(img)
+    step = w * SS / len(values)
+    for i, v in enumerate(values):
+        t = step * .30
+        half = max(t, v * h * SS / 2 * .92)
+        x, side = step * (i + .5), abs(i / (len(values) - 1) * 2 - 1)
+        col = _mix(_mix((90, 230, 255), (255, 105, 225), side), (255, 255, 255), min(.45, v * .5))
+        d.rounded_rectangle([x - t, h * SS / 2 - half, x + t, h * SS / 2 + half - 1], t, fill=(*col, round(150 + 105 * min(1, v * 2))))
+    img = img.resize((w, h), Image.LANCZOS)
+    out = Image.new("RGBA", (w, h), (130, 170, 255, 0))
+    out.putalpha(img.getchannel("A").filter(ImageFilter.GaussianBlur(h * .09)).point(lambda v: round(v * .7)))
+    out.alpha_composite(img)
+    return out
+
+
 # ── the window ───────────────────────────────────────────────────────────────
-class _Blend(ctypes.Structure):
-    _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("alpha", ctypes.c_ubyte), ("format", ctypes.c_ubyte)]
-
-
-class _Class(ctypes.Structure):
-    _fields_ = [("style", wintypes.UINT), ("proc", _PROC or ctypes.c_void_p), ("a", ctypes.c_int), ("b", ctypes.c_int),
-                ("instance", wintypes.HANDLE), ("icon", wintypes.HANDLE), ("cursor", wintypes.HANDLE),
-                ("brush", wintypes.HANDLE), ("menu", wintypes.LPCWSTR), ("name", wintypes.LPCWSTR)]
-
-
 class Pill:
     def __init__(self, on: Callable[[str], None], moved: Callable[[int, int], None] = lambda x, y: None):
         self.on, self.moved = on, moved          # "mic", "stop", "full"; dragged to x, y
-        self.state, self.line, self.nick = "IDLE", "", "ROBOO"
+        self.state, self.line, self.words, self.muted = "IDLE", "", False, False
         self.level, self.open, self.auto = 0.0, False, False
         self.hwnd, self.scale, self.visible = None, 1.0, False
         self._xy = (0, 0)
-        self._bars = [0.0] * 13
-        self._smooth, self._colour = 0.0, CALM
-        self._blink_at, self._grab, self._hot = time.time() + 2, None, ""
+        self._bars = [0.0] * BARS
+        self._smooth, self._speed, self._colour, self._drawn = 0.0, 1.0, CALM, 0.0
+        self._orb: Orb | None = None
+        self._grab, self._hot = None, ""
         self._ready = threading.Event()
         if winutil.IS_WIN:
             threading.Thread(target=self._run, daemon=True, name="pill").start()
@@ -258,7 +159,7 @@ class Pill:
     @property
     def size(self) -> tuple[int, int]:
         """Of the visible shape, in screen pixels."""
-        return tuple(round(v * self.scale) for v in SIZE)
+        return tuple(round(v * self.scale) for v in (SIZE[0], SIZE[1] + WORDS * self.words))
 
     def box(self) -> tuple[int, int, int, int]:
         e, (w, h) = round(EDGE * self.scale), self.size
@@ -275,18 +176,18 @@ class Pill:
         self.visible = on
         if on:
             self._paint()
-        self._u.ShowWindow(self.hwnd, 4 if on else 0)          # SHOWNOACTIVATE
+        layer.u.ShowWindow(self.hwnd, 4 if on else 0)          # SHOWNOACTIVATE
 
     def on_top(self) -> None:
-        self._u.SetWindowPos(self.hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        layer.raise_(self.hwnd)
 
     # -- what it looks like ----------------------------------------------------
     def buttons(self) -> dict[str, tuple[int, int, int, int]]:
-        """CSS pixel boxes inside the visible shape."""
-        w, h = SIZE
-        out = {"mic": (6, 6, 70, 70), "full": (w - 40, 24, w - 12, 52)}
+        """CSS pixel boxes inside the visible shape; the last one wins where they overlap."""
+        x, y, r = BALL
+        out = {"mic": (x - r, y - r, x + r, y + r), "full": (156, 0, 188, 32)}
         if self.state in BUSY or self.state == "SPEAKING":
-            out["stop"] = (w - 70, 24, w - 42, 52)
+            out["stop"] = (158, 136, 190, 168)
         return out
 
     def render(self, now: float | None = None) -> Image.Image:
@@ -294,87 +195,77 @@ class Pill:
         k, px = self.scale, lambda v: round(v * self.scale)
         state = self.state if self.state in COLOURS else "IDLE"
         asleep = state == "IDLE" and not self.open
-        want = COLOURS.get(state, CALM) if not (
-            state == "LISTENING" and self.auto and not self.open) else CALM
-        self._colour = tuple(round((a + (b - a) * .25) / 3) * 3 if abs(a - b) > 6 else b for a, b in zip(self._colour, want))
-        col = tuple(min(255, c) for c in self._colour)
-        w, h = (px(v) for v in SIZE)
-        e = px(EDGE)
-        img = _body(w, h, e, h // 2, col, k).copy()
+        want = CALM if state == "LISTENING" and self.auto and not self.open else COLOURS.get(state, CALM)
+        want = MUTED if self.muted and state in ("IDLE", "LISTENING") else want
+        self._colour = tuple(a + (b - a) * .16 for a, b in zip(self._colour, want))
+        col = tuple(round(c) for c in self._colour)
+        e, (w, h) = px(EDGE), self.size
+        img = Image.new("RGBA", (w + 2 * e, h + 2 * e), (*col, 0))
         put = lambda im, x, y: img.alpha_composite(im, (e + px(x), e + px(y)))
-        heard = self.level ** .6                     # quiet speech should move the bars too
-        self._smooth += (heard - self._smooth) * (.6 if heard > self._smooth else .22)
-        blink = 1.0
-        if now > self._blink_at:
-            t = (now - self._blink_at) / .16
-            blink = abs(1 - 2 * t) if t < 1 else 1.0
-            if t >= 1:
-                self._blink_at = now + random.uniform(1.8, 5)
-        put(draw_face(px(64), state, col, self._smooth, now, blink, asleep), 6, 6 + math.sin(now * 2.2) * .8)
-        label = LABELS.get(state) or ("Sun raha hoon" if self.open or not self.auto and state == "LISTENING"
-                                      else f'"{self.nick.title()}" bolo' if self.auto else "Tap karke bolo")
-        buttons = self.buttons()
-        right = min(b[0] for n, b in buttons.items() if n != "mic")
-        put(text_image(label, px(13.5), _mix(col, (255, 255, 255), .25), px(right - 64 - 80), 1, True), 80, 10)
-        # Bars: the microphone while listening, a lively pattern while ROBOO itself talks.
-        live = self._smooth if state != "SPEAKING" else .35 + .3 * abs(math.sin(now * 7) * math.sin(now * 3.1))
-        for i in range(len(self._bars)):
-            d = abs(i - 6) / 6
-            v = live * (1 - d * .65) * (.55 + .45 * math.sin(now * (9 + i % 4 * 2.3) + i * 1.9)) * 1.5
-            if state in ("THINKING", "PROCESSING", "RECOGNISING"):
-                v = .12 + .4 * max(0, math.cos((now * 1.6 % 1.5 - i / 12) * 7)) ** 3
+
+        heard = self.level ** .6                     # quiet speech should move it too
+        self._smooth += (heard - self._smooth) * (.6 if heard > self._smooth else .20)
+        # While ROBOO itself talks: a lively pattern, for the microphone hears nothing then.
+        live = self._smooth if state != "SPEAKING" else .35 + .35 * abs(math.sin(now * 7) * math.sin(now * 3.1))
+        dt, self._drawn = min(.1, max(0, now - self._drawn)), now
+        fast = {"THINKING": 2.6, "PROCESSING": 2.2, "RECOGNISING": 2.2, "SPEAKING": 1.7}.get(state, .55 if asleep else 1.0)
+        self._speed += (fast - self._speed) * .12
+        x, y, r = BALL
+        n = 2 * (px(r) + px(17))
+        if not self._orb or self._orb.size != n:
+            self._orb = Orb(n, r * k)
+        ball = self._orb.draw(dt, live, col, self._speed, .72 if asleep else 1.0)
+        img.alpha_composite(ball, (e + px(x) - n // 2, max(0, e + px(y) - n // 2)))
+
+        for i in range(BARS):
+            d = abs(i / (BARS - 1) * 2 - 1)
+            v = live * (1 - d * .72) * (.55 + .45 * math.sin(now * (9 + i % 4 * 2.3) + i * 1.9)) * 1.6
+            if state in BUSY:
+                v = .10 + .5 * max(0, math.cos((now * 1.5 % 1.6 - i / (BARS - 1)) * 6)) ** 3
             self._bars[i] += (min(1, max(0, v)) - self._bars[i]) * .5
-        put(draw_bars(px(54), px(24), self._bars, col), right - 60, 7)
-        put(text_image(self.line or "Kaam bolo, main yahin hoon", px(12.5), (222, 238, 248), px(right - 80 - 8), 2), 80, 32)
-        d_ = Image.new("RGBA", (px(28) * SS, px(28) * SS), (0, 0, 0, 0))
-        for name in ("stop", "full"):
-            if name not in buttons:
-                continue
-            b, g = d_.copy(), px(28) * SS
-            d = ImageDraw.Draw(b)
-            red = (255, 84, 104)
-            tint = red if name == "stop" else col
-            d.ellipse([0, 0, g - 1, g - 1], fill=(*tint, 95 if self._hot == name else 38))
-            if name == "stop":
-                d.rounded_rectangle([g * .34, g * .34, g * .66, g * .66], g * .06, fill=(*red, 255))
-            else:
-                t = round(g * .07)
-                for s in (1, -1):
-                    x, y = g / 2 + s * g * .21, g / 2 - s * g * .21
-                    d.line([g / 2 + s * g * .05, g / 2 - s * g * .05, x, y], fill=(*col, 255), width=t)
-                    d.line([x - s * g * .17, y, x, y, x, y + s * g * .17], fill=(*col, 255), width=t, joint="curve")
-            put(b.resize((px(28), px(28)), Image.LANCZOS), buttons[name][0], buttons[name][1])
+        put(draw_bars(px(128), px(32), self._bars), x - 64, 136)
+
+        if self.words and self.line:
+            words = text_image(self.line, px(17), (238, 246, 255), px(166), 2)
+            box = words.getbbox() or (0, 0, 1, 1)
+            ph = px(57 if box[3] > px(26) else 32)
+            words = words.crop((0, 0, box[2], words.height))
+            pw = words.width + px(22)
+            put(_plate(pw, ph, col, k), x - pw / k / 2, 174)
+            put(words, x - words.width / k / 2, 177)
+        for name, (l, t, *_) in self.buttons().items():
+            if name != "mic":
+                put(self._button_image(name, px(26), col if name == "full" else (255, 84, 104), self._hot == name), l, t)
         return img
+
+    @staticmethod
+    @lru_cache(32)
+    def _button_image(name: str, n: int, col: tuple, hot: bool) -> Image.Image:
+        g = n * SS
+        b = Image.new("RGBA", (g, g), (0, 0, 0, 0))
+        d = ImageDraw.Draw(b)
+        light = _mix(col, (255, 255, 255), .35)
+        d.ellipse([0, 0, g - 1, g - 1], fill=(*_mix((7, 12, 30), col, .45 if hot else .12), 225), outline=(*col, 200), width=round(g * .045))
+        if name == "stop":
+            d.rounded_rectangle([g * .35, g * .35, g * .65, g * .65], g * .06, fill=(*light, 255))
+        else:
+            t = round(g * .07)
+            for s in (1, -1):
+                x, y = g / 2 + s * g * .20, g / 2 - s * g * .20
+                d.line([g / 2 + s * g * .05, g / 2 - s * g * .05, x, y], fill=(*light, 255), width=t)
+                d.line([x - s * g * .16, y, x, y, x, y + s * g * .16], fill=(*light, 255), width=t, joint="curve")
+        return b.resize((n, n), Image.LANCZOS)
 
     # -- Windows ---------------------------------------------------------------
     def _paint(self) -> None:
-        img = self.render()
-        a = np.asarray(img).astype(np.uint16)
-        rgb = a[..., 2::-1] * a[..., 3:] // 255                  # Windows wants BGR, multiplied by alpha
-        data = np.dstack((rgb, a[..., 3])).astype(np.uint8).tobytes()
-        u, g, (w, h) = self._u, self._g, img.size
-        info = _BitmapInfo(40, w, -h, 1, 32)
-        bits = ctypes.c_void_p()
-        dc = g.CreateCompatibleDC(None)
-        bmp = g.CreateDIBSection(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
-        try:
-            if not bmp:
-                return
-            ctypes.memmove(bits, data, len(data))
-            old = g.SelectObject(dc, bmp)
-            u.UpdateLayeredWindow(self.hwnd, None, None, ctypes.byref(wintypes.SIZE(w, h)), dc,
-                                  ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(_Blend(0, 0, 255, 1)), 2)
-            g.SelectObject(dc, old)
-        finally:
-            g.DeleteObject(bmp)
-            g.DeleteDC(dc)
+        layer.paint(self.hwnd, layer.pixels(self.render()))
 
     def _at(self, lp: int) -> tuple[int, int]:
         return ctypes.c_short(lp & 0xFFFF).value, ctypes.c_short(lp >> 16 & 0xFFFF).value
 
     def _button(self, lp: int) -> str:
         x, y = (v / self.scale - EDGE for v in self._at(lp))
-        return next((n for n, (l, t, r, b) in self.buttons().items() if l <= x <= r and t <= y <= b), "")
+        return next((n for n, (l, t, r, b) in reversed(self.buttons().items()) if l <= x <= r and t <= y <= b), "")
 
     def _wndproc(self, hwnd, msg, wp, lp):
         if msg == 0x0021:                                        # MOUSEACTIVATE: never take the keyboard
@@ -408,39 +299,17 @@ class Pill:
                 threading.Thread(target=self.on, args=(name,), daemon=True).start()
         elif msg == 0x0215:                                      # capture lost: stop following the mouse
             self._grab = None
-        return self._u.DefWindowProcW(hwnd, msg, wp, lp)
+        return layer.u.DefWindowProcW(hwnd, msg, wp, lp)
 
     def _run(self) -> None:
-        self._u, self._g = u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
-        H, I = wintypes.HANDLE, ctypes.c_int
-        u.DefWindowProcW.argtypes, u.DefWindowProcW.restype = [H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], _LRESULT
-        u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, I, I, I, I, H, H, H, H]
-        u.CreateWindowExW.restype = u.LoadCursorW.restype = H
-        u.LoadCursorW.argtypes = [H, ctypes.c_void_p]
-        u.SetWindowPos.argtypes = [H, H, I, I, I, I, wintypes.UINT]
-        u.SetCapture.argtypes = [H]
-        u.ShowWindow.argtypes = [H, I]
-        u.UpdateLayeredWindow.argtypes = [H, H, ctypes.c_void_p, ctypes.c_void_p, H, ctypes.c_void_p, wintypes.DWORD,
-                                          ctypes.c_void_p, wintypes.DWORD]
-        g.CreateCompatibleDC.argtypes, g.CreateCompatibleDC.restype = [H], H
-        g.CreateDIBSection.argtypes = [H, ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, H, wintypes.DWORD]
-        g.CreateDIBSection.restype = g.SelectObject.restype = H
-        g.SelectObject.argtypes, g.DeleteObject.argtypes, g.DeleteDC.argtypes = [H, H], [H], [H]
-        self._proc = _PROC(self._wndproc)                        # kept: Windows calls it as long as we live
-        cls = _Class(proc=self._proc, name="ROBOO-pill", cursor=u.LoadCursorW(None, 32649))
-        u.RegisterClassW(ctypes.byref(cls))
-        # LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE
-        self.hwnd = u.CreateWindowExW(0x00080000 | 0x8 | 0x80 | 0x08000000, "ROBOO-pill", "ROBOO small window",
-                                      0x80000000, 0, 0, 10, 10, None, None, None, None)
-        self.scale = (u.GetDpiForWindow(self.hwnd) or 96) / 96
+        self._u = layer.u
+        self.hwnd = layer.create("ROBOO-pill", "ROBOO small window", self._wndproc)
+        self.scale = (layer.u.GetDpiForWindow(self.hwnd) or 96) / 96 * UNIT
         self._ready.set()
-        msg, last = wintypes.MSG(), 0.0
+        last = 0.0
         while True:
-            while u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                u.TranslateMessage(ctypes.byref(msg))
-                u.DispatchMessageW(ctypes.byref(msg))
             quiet = self.state in ("IDLE", "LISTENING") and self.level < .02 and not self._grab
-            wait = 1 / 15 if quiet else 1 / 30
+            wait = 1 / (15 if self.state == "IDLE" and not self.open else 24) if quiet else 1 / 36
             if self.visible and time.time() - last >= wait:
                 last = time.time()
                 try:
@@ -448,4 +317,4 @@ class Pill:
                 except Exception as e:                           # one bad frame must not end the window
                     print(f"[pill] {type(e).__name__}: {e}", flush=True)
                     time.sleep(1)
-            u.MsgWaitForMultipleObjects(0, None, False, 15 if self.visible else 100, 0x04FF)
+            layer.pump(max(.001, wait - (time.time() - last)) if self.visible else .1)

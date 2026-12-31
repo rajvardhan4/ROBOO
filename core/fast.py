@@ -112,9 +112,43 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
         if "Nothing visible changed" in out:
             return None                       # not finished: the AI should look again
         return "Ho gaya." if hi else "Done."
-    if name in ("type_text", "press_keys", "scroll", "window"):
+    if name in ("type_text", "press_keys", "scroll", "window", "drag", "quit_yourself"):
         return "Ho gaya." if hi else "Done."
     return None
+
+
+_ABOUT_SCREEN = re.compile(r"\b(screen|page|yahan|yahaan|ye|yeh|is|isme|ismein|usme|usmein|wala|wali|wale|button|link|tab|icon|box|menu|slider|"
+                           r"click|dabao|daba|press|tap|select|chuno|chun|pehla|pehli|dusra|dusri|teesra|agla|last|scroll|neeche|upar|"
+                           r"bhar|bharo|fill|khinch\w*|kheench\w*|drag|slide|sarkao|login|search|sheet|video|file|like|subscribe|"
+                           r"this|that|here|first|second)\b")
+
+
+def about_screen(text: str) -> bool:
+    """Might this be about something visible now? Then the AI gets the names of what is there."""
+    return bool(_ABOUT_SCREEN.search(_plain(text)))
+
+
+_ASKS = re.compile(r"\b(kya|kaun|kaunsa|kitna|kitne|kitni|kahan|kaisa|batao|bata|padho|padh|dekho|dekh|what|which|read|tell|see|samjhao)\b")
+_ACTS = re.compile(r"\b(click|khol\w*|likho|likh do|likhna|band|karo|kar do|theek|fix|dabao|bhej\w*|open|close|type|write|send|save|bana\w*|daal|dal|"
+                   r"chala\w*|play|search|dhund\w*|copy|move|yaad)\b")
+
+
+def only_asks(text: str) -> bool:
+    """A question about the screen: what the picture shows is the answer."""
+    t = _plain(text)
+    return bool(_ASKS.search(t)) and not _ACTS.search(t)
+
+
+_QUIT = re.compile(r"(?:(?:khud ko|apne aap ko|apne ko|roboo ko|roboo|tum|tu|aap|app ko|ko) )*(?:(?:band|bandh|off|close|exit|quit|shut down|shutdown|"
+                   r"switch off|turn off) (?:ho ?ja(?:o|ao|iye|na)?|kar (?:do|lo|dena|lena)|kr (?:do|lo)|karo|karlo|ho)|quit|exit|"
+                   r"(?:quit|exit|close|shut down|turn off|switch off) (?:roboo|yourself))(?: ab| abhi| please| now)?")
+
+
+def quit_command(text: str, nick: str = "") -> bool:
+    """"Band ho jao", "khud ko band karo": ROBOO closes itself. "Band karo" alone means stop."""
+    t = _clean(text, nick)
+    return bool(_QUIT.fullmatch(t)) and bool(re.search(r"\b(ho ?ja\w*|khud|apne|roboo|tum|tu|aap|yourself|quit|exit)\b", t)
+                                             or t.startswith("ko "))
 
 
 _MULTI = re.compile(r",|\b(aur|and|phir|fir|then|also|uske baad|after that|usme|usmein|"

@@ -17,7 +17,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import consent, dock, fast, hindi, history, providers, reminders, screen, tools  # noqa: E402
+from core import consent, dock, eyes, fast, hindi, history, providers, reminders, screen, tools, winutil  # noqa: E402
 
 CFG = {"nickname": "Nova", "language": "hi-IN"}
 KEY = "sk-test-1234567890abcdef"
@@ -309,6 +309,51 @@ class Tools(unittest.TestCase):
         self.assertIn("Opened", tools.execute("open_url", {"url": "https://a.com"}))
 
 
+class Eyes(unittest.TestCase):
+    def test_a_private_window_stays_private(self):
+        e = eyes.Eyes(lambda: False, lambda: None)
+        things = [screen.Item("Pay (now)", "button", (0, 0, 9, 9))]
+        for title, seen in (("Bank - Google Chrome (Incognito)", False), ("My page", True)):
+            with mock.patch.object(winutil, "IS_WIN", True), mock.patch.object(winutil, "target", lambda: 1), \
+                    mock.patch.multiple(winutil, title=lambda h: title, process=lambda h: "chrome", windows=lambda: [1]), \
+                    mock.patch.object(screen, "items", lambda h: things):
+                out = e.words(True)
+                self.assertEqual("Pay now" in out, seen, out)
+                self.assertNotIn("Bank", out)
+                self.assertNotIn("Pay", e.words(False))
+
+
+class Dragging(unittest.TestCase):
+    """Nothing is really moved: the mouse is a stand-in."""
+    THINGS = [screen.Item("Seek slider", "slider", (100, 50, 301, 60), .25), screen.Item("a.txt", "item", (10, 100, 50, 120)),
+              screen.Item("Bills", "item", (200, 100, 260, 120)), screen.Item("Recycle Bin", "item", (400, 100, 460, 120))]
+
+    def _drag(self, what, to, ok=True):
+        import pyautogui
+        with mock.patch.multiple(tools, _settle=lambda *a: None, _items=lambda h: self.THINGS, _seen=lambda *a: None), \
+                mock.patch.object(winutil, "target", lambda: 1), mock.patch.multiple(winutil, focus=lambda h: True, title=lambda h: "T", is_at=lambda *a: True), \
+                mock.patch.object(screen, "items", lambda h: self.THINGS), mock.patch.object(tools.ctx, "confirm", mock.Mock(return_value=ok)) as asked, \
+                mock.patch.multiple(pyautogui, moveTo=mock.DEFAULT, mouseDown=mock.DEFAULT, mouseUp=mock.DEFAULT) as m:
+            return tools.drag(what, to), m, asked
+
+    def test_a_slider_is_taken_at_its_knob(self):
+        out, m, asked = self._drag("seek", "75%")
+        self.assertEqual([c.args[:2] for c in (m["moveTo"].call_args_list[0], m["moveTo"].call_args_list[-1])], [(150, 55), (250, 55)])
+        self.assertTrue(m["mouseUp"].called and not asked.called, out)
+
+    def test_things_go_where_they_are_told_to(self):
+        self.assertEqual(self._drag("a.txt", "Bills")[1]["moveTo"].call_args.args[:2], (230, 110))
+        self.assertEqual(self._drag("a.txt", "right 300")[1]["moveTo"].call_args.args[:2], (330, 110))
+        self.assertIn("not found", self._drag("a.txt", "Nowhere")[0])
+
+    def test_the_bin_takes_a_yes(self):
+        out, m, _ = self._drag("a.txt", "Recycle Bin", ok=False)
+        self.assertIn("one yes", out)
+        self.assertFalse(m["mouseDown"].called)
+        self.assertTrue(consent.deletes("DRAG", "a.txt -> Recycle Bin\n\nWindow: T"))
+        self.assertFalse(consent.deletes("DRAG", "a.txt -> Bills\n\nWindow: T"))
+
+
 class Hearing(unittest.TestCase):
     """The listener with a pretend microphone and recogniser."""
 
@@ -406,6 +451,14 @@ class SmallWindow(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_closing_itself(self):
+        for t in ("band ho jao", "Raj band ho jao", "khud ko band karo", "roboo band karo", "raj ko band kar do", "tum off ho jao", "quit", "exit",
+                  "अब बंद हो जाओ", "close yourself", "roboo ko off kar do", "band hojao"):
+            self.assertTrue(fast.quit_command(t, "raj"), t)
+        for t in ("band karo", "raj band karo", "chrome band karo", "band mat ho jao", "gaana band karo", "so jao", "pc band karo", "bas",
+                  "computer band ho jao", "kya tum band ho jaoge", "app band karo", "off karo"):
+            self.assertFalse(fast.quit_command(t, "raj"), t)
+
     def test_instant(self):
         for text, want in {
             "chrome kholo": ("open_app", {"name": "chrome"}),
@@ -681,7 +734,7 @@ class Turns(unittest.TestCase):
         self.assertTrue(self.a.confirm("SEND WHATSAPP", "To: Mummy"))
         history.clear()
 
-    def test_small_jobs_are_silent_and_can_be_asked_about(self):
+    def test_small_jobs_end_with_ho_gaya_and_can_be_asked_about(self):
         config.save({"voice_enabled": True})
         self.a.reset()
         with mock.patch.object(tools, "execute", lambda n, a: "Volume set to 40%."), \
@@ -689,10 +742,10 @@ class Turns(unittest.TestCase):
             self.a.submit("volume 40")
             self.replies()
             time.sleep(.2)
-            self.assertFalse([e for e in self.events if e["type"] == "speak"])
+            self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Ho gaya."])
             self.a.submit("ho gaya kya")
             time.sleep(.2)
-        self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Haan, ho gaya."])
+        self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Ho gaya.", "Haan, ho gaya."])
         for t, want in (("hua ya nahi", 1), ("kaam ho gaya kya", 1), ("क्या हो गया", 1), ("ho gaya", 0), ("kya hua aaj match mein", 0)):
             self.assertEqual(fast.asks_done(t), bool(want), t)
 
@@ -713,7 +766,7 @@ class Turns(unittest.TestCase):
         with mock.patch.object(tools, "execute", lambda n, a: "ok"), self._ai("TOOL", "DO", "NE"):
             self.a.submit("ek kaam karo aur phir doosra")
             self.assertEqual(self.replies(), ["Ho gaya."])
-        self.assertFalse([e for e in self.events if e["type"] == "stream"])
+        self.assertFalse([e for e in self.events if "DONE" in str(e.get("text"))])
         self.assertTrue(self.a._turn.quiet)
         for held, reply, quiet, text in (("DONE", "DONE DONE", True, "Ho gaya."), ("DONE likh diya", "DONE DONE likh diya", True, "likh diya"),
                                          (None, "DONE Chat nahi mili.", False, "Chat nahi mili.")):
@@ -755,7 +808,7 @@ class Turns(unittest.TestCase):
         note = "notepad kholo aur hello likho"
         for text, results, answers, want in (
                 (note, {}, [[op, nw, ty]], (["Ho gaya."], 1, True)),
-                (note, {}, [[("open_app", {"name": "x", "write": "hello"})]], (["Khol diya."], 1, True)),
+                (note, {}, [[("open_app", {"name": "x", "write": "hello"})]], (["Ho gaya."], 1, True)),
                 (note, {}, [[op], [nw, ty]], (["Ho gaya."], 2, True)),            # one step at a time
                 (note, {}, [[op, nw], [ty]], (["Ho gaya."], 2, True)),            # a new page is not the text
                 ("notepad kholo hello likho", {}, [[op], [ty]], (["Ho gaya."], 2, True)),     # speech has no commas
@@ -809,6 +862,26 @@ class Turns(unittest.TestCase):
                 time.sleep(.3)
         self.assertEqual(["without your name" in q for q in asked], [True, True, False])
         history.clear()
+
+    def test_a_question_about_the_screen_needs_one_look(self):
+        a, turn = self.a, self.main.Turn("screen par kya likha hai")
+        turn.tools = [("look_at_screen", {"question": "?"}, "Ek **error** hai.")]
+        self.assertEqual(a._complete(turn, turn.text, turn.tools, True, False), "Ek error hai.")
+        self.assertFalse(turn.quiet)
+        turn.text = "screen dekho aur theek karo"
+        self.assertIsNone(a._complete(turn, turn.text, turn.tools, True, False))
+
+    def test_it_closes_itself_only_when_told_to(self):
+        a = self.a
+        with mock.patch.object(a, "leave") as leave:
+            a._said = "gaana roko"
+            self.assertIn("did not ask", a.quit())
+            leave.assert_not_called()
+            a._said = "tum khud ko band kar lo"
+            a.quit()
+            leave.assert_called_once()
+            a.submit("band ho jao", "voice")
+            self.assertEqual(leave.call_count, 2)
 
     def test_overheard_talk_starts_nothing(self):
         self.a._on_early("computer band karo", False, [])

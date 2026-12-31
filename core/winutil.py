@@ -107,7 +107,11 @@ def focus(hwnd) -> bool:
         _u.SetForegroundWindow(hwnd)
         if joined:
             _u.AttachThreadInput(me, other, False)
-        time.sleep(0.15)
+        for _ in range(15):                      # usually there at once
+            if foreground() == hwnd:
+                time.sleep(0.02)
+                return True
+            time.sleep(0.01)
     return foreground() == hwnd
 
 

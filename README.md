@@ -54,20 +54,22 @@ and "speak replies".
   then go on without it
 
 ## The small window
+While ROBOO works it shrinks to a glass sphere with living plasma in it and voice bars beneath, which stays above every
+other window and never takes the keyboard. No words are shown: it says "ho gaya" when it is finished (with the voice
+switched off, answers are written under the bars). Red glass means the microphone is muted in Windows. Move it with the
+mouse or say "top left mein jao", "center mein aao", "bade ho jao", "chhote ho jao". It steps aside by itself when it has to
+click something underneath.
 
-While ROBOO works on your screen it shrinks to a small pill that stays above every other window and never
-takes the keyboard. Say "top left mein chale jao", "center mein aa jao" or "bade ho jao", or drag it.
-It steps aside by itself when it has to click something underneath.
+ROBOO moves the mouse smoothly, so you can see where it goes. While you talk to it or it works, it keeps watching the screen on your PC, so it
+knows what is there before you finish the sentence. A picture goes to the AI only when it is needed.
 
-With ALWAYS LISTENING on, call it by name once; after that the conversation stays open (3 minutes after the
-last request) and you can go on without the name. "So jao" ends it. What it overhears in that time (a song,
-other people) goes to Google for recognition and to your AI, which is told to ignore what is not meant for it.
+"Khud ko band karo" or "band ho jao" closes ROBOO ("band karo" alone only stops what it is doing).
 
 ## Skills (29)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
-screen (vision), **click anything on screen, scroll, switch windows**, list/read/write/open/**move/copy/rename/delete files**, send WhatsApp, reminders, and long-term memory.
+screen (vision), **click anything on screen, drag things and sliders, scroll, switch windows**, list/read/write/open/**move/copy/rename/delete files**, send WhatsApp, reminders, and long-term memory.
 
 ## Speed
 
@@ -103,7 +105,7 @@ This makes tricks much harder, not impossible, and ROBOO can mishear you: keep a
 | What | Goes to |
 |---|---|
 | Your voice while the mic is listening (always, with *Always listening* on) | Google speech recognition |
-| Your messages, tool results, files, and names or pictures of what is on screen when you ask it to click | the AI provider you chose |
+| Your messages, tool results, files, the names of open apps and the title of the window in front (not private windows), and names or pictures of what is on screen when you ask about it or have it click | the AI provider you chose |
 | The text of spoken replies | Microsoft (edge-tts voices) |
 | Searches, city names | DuckDuckGo, YouTube, wttr.in |
 
@@ -119,7 +121,8 @@ core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural 
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
 core/screen.py       finds buttons and links by name (Windows UI Automation)
-core/pill.py         the small window: cartoon face, voice bars;  core/dock.py  where it sits
+core/pill.py         the small window (core/orb.py: the plasma);  core/dock.py  where it sits
+core/pointer.py      moves the mouse smoothly;  core/eyes.py  keeps reading the screen
 core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name

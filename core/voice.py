@@ -69,7 +69,7 @@ def split_sentences(text: str, max_parts: int = 4) -> list[str]:
 HINDI = re.compile(r"[\u0900-\u097F]")
 _FEMALE = ("en-IN-NeerjaNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural")
 # Said all the time: voiced once in advance, so they play without any wait.
-COMMON = ("Haan, ho gaya.", "Haan.", "Theek hai.", "Yaad rakh liya.", "Ek second.")
+COMMON = ("Ho gaya.", "Haan, ho gaya.", "Haan.", "Theek hai.", "Yaad rakh liya.", "Ek second.")
 
 
 _SISTER = {"en-IN-PrabhatNeural": "hi-IN-MadhurNeural", "hi-IN-MadhurNeural": "en-IN-PrabhatNeural",

@@ -30,7 +30,7 @@ _NEEDS = {
     "READ FILE": rf"padh|read|bata|dekh|file|summar|{_RUN}|पढ़", "RUN FILE": _RUN,
     "OVERWRITE FILE": _WRITE, "CREATE FILE": rf"{_WRITE}|file|code", "NEW FOLDER": "folder|फोल्डर",
     "MOVE": rf"move|daal|dal do|rakh|shift|bhej|le jao|{_RUN}", "COPY": "copy|duplicate|backup|कॉपी",
-    "RENAME": "rename|naam|name|नाम", "TYPE TEXT": _SHELL,
+    "RENAME": "rename|naam|name|नाम", "TYPE TEXT": _SHELL, "DRAG": rf"drag|kheench|khinch|khich|slide|slider|sarka|le ja|badha|kam|{_WRITE}|move|rakh|shift|select",
 }
 _LABELS = ((re.compile(r"\b(buy|pay|payment|purchase|order|checkout|subscribe|donate|book|transfer|kharido)\b|खरीद|भुगतान", re.I), _MONEY),
            (re.compile(r"\b(delete|remove|discard|erase|clear|empty|format|reset|uninstall|hatao|mitao)\b|हटा|मिटा", re.I), _DELETE),
@@ -81,6 +81,7 @@ def deletes(title: str, detail: str) -> bool:
     """Would this delete something? Then ROBOO asks once, whatever was said."""
     first = detail.split("\n")[0]
     return (title == "DELETE" or title in ("CLICK", "PRESS KEYS") and bool(_DELETES.search(first))
+            or title == "DRAG" and bool(re.search(r"-> .*(recycle bin|trash|\bbin\b|रीसायकल)", first, re.I))
             or title == "TYPE TEXT" and "(terminal)" in detail and bool(_DELETE_COMMAND.search(detail)))
 
 

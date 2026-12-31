@@ -25,7 +25,7 @@ _GROUPS = {
     "settings": "सेटिंग्स सेटिंग", "camera": "कैमरा", "spotify": "स्पॉटिफाई", "instagram": "इंस्टाग्राम",
     "facebook": "फेसबुक", "firefox": "फायरफॉक्स", "edge": "एज", "incognito": "इनकॉग्निटो इन्कॉग्निटो",
     "bhejo": "भेजो", "bhej": "भेज", "message": "मैसेज", "delete": "डिलीट", "hatao": "हटाओ", "ho": "हो", "gaya": "गया",
-    "hua": "हुआ", "ya": "या", "hai": "है", "haan": "हाँ हां", "excel": "एक्सेल", "word": "वर्ड", "paint": "पेंट", "hey": "हे", "please": "प्लीज़ प्लीज", "zara": "ज़रा जरा",
+    "hua": "हुआ", "ya": "या", "hai": "है", "haan": "हाँ हां", "excel": "एक्सेल", "word": "वर्ड", "paint": "पेंट", "hey": "हे", "ab": "अब", "abhi": "अभी", "khud": "खुद ख़ुद", "tum": "तुम", "off": "ऑफ ऑफ़", "please": "प्लीज़ प्लीज", "zara": "ज़रा जरा",
 }
 _WORDS = {unicodedata.normalize("NFC", h): r for r, hs in _GROUPS.items() for h in hs.split()}
 _DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")

@@ -10,7 +10,8 @@ from dataclasses import dataclass
 # UI Automation control types worth pressing, with the word the AI sees.
 ROLES = {50000: "button", 50002: "checkbox", 50003: "dropdown", 50004: "text box", 50005: "link",
          50007: "item", 50011: "menu item", 50013: "option", 50019: "tab", 50024: "tree item",
-         50031: "button"}
+         50031: "button", 50015: "slider"}
+_VALUE = (30047, 30049, 30050)                  # of a slider: now, lowest, highest
 _NAME, _TYPE, _RECT, _PASSWORD = 30005, 30003, 30001, 30019
 
 
@@ -19,6 +20,7 @@ class Item:
     name: str
     role: str
     box: tuple[int, int, int, int]              # left, top, right, bottom
+    at: float | None = None                     # a slider: where it stands, 0..1
 
     @property
     def middle(self) -> tuple[int, int]:
@@ -42,7 +44,7 @@ def items(hwnd) -> list[Item]:
         kind = c if kind is None else ui.CreateOrCondition(kind, c)
     visible = ui.CreatePropertyCondition(30022, False)          # IsOffscreen
     req = ui.CreateCacheRequest()
-    for p in (_NAME, _TYPE, _RECT):
+    for p in (_NAME, _TYPE, _RECT, *_VALUE):
         req.AddProperty(p)
     found = ui.ElementFromHandle(hwnd).FindAllBuildCache(
         mod.TreeScope_Descendants, ui.CreateAndCondition(kind, visible), req)
@@ -51,6 +53,13 @@ def items(hwnd) -> list[Item]:
         e = found.GetElement(i)
         r, name = e.CachedBoundingRectangle, re.sub(r"\s+", " ", e.CachedName or "").strip()
         it = Item(name[:120], ROLES[e.CachedControlType], (r.left, r.top, r.right, r.bottom))
+        if it.role == "slider":
+            try:
+                now, low, high = (float(e.GetCachedPropertyValue(p)) for p in _VALUE)
+                it.at = (now - low) / (high - low) if high > low else None
+            except (TypeError, ValueError):
+                pass
+            name = it.name = name or "slider"
         if name and r.right - r.left > 3 and r.bottom - r.top > 3 and (it.name, it.box) not in seen:
             seen.add((it.name, it.box))
             out.append(it)

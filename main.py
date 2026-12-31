@@ -53,7 +53,7 @@ os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 import psutil
 import webview
 
-from core import (config, consent, dock, fast, hindi, history, memory, providers, reminders, tools, voice,
+from core import (config, consent, dock, eyes, fast, hindi, history, memory, pointer, providers, reminders, tools, voice,
                   winutil)
 from core.config import RES_DIR
 
@@ -75,7 +75,7 @@ anything below except the safety rules:
 
 Your replies are spoken aloud through a voice, so:
 - When the request was only to DO something and the tools have done it, answer with the single word DONE and \
-nothing else. {user} sees the result on the screen and does not want to hear about it. Never answer DONE for \
+nothing else; {user} then hears "ho gaya". Say nothing before or while you work. Never answer DONE for \
 something you did not do with a tool, and write no text before a tool call. Speak only to answer a question, when \
 something went wrong, or when you need to know something.
 - When {user} asks whether it is done ("hua kya?"), say so truthfully: "Haan, ho gaya."
@@ -110,10 +110,12 @@ call remember with from_now_on=true.
 itself. If the editor is in front already, press_keys("ctrl+n") before type_text - these apps reopen old files, and typing into one of those would change it.
 - You can work the whole screen, so the user need not touch the computer. To press anything visible, \
 call click with the text on it right away; it finds close matches by itself. Only when you cannot know \
-the text ("pehla video chalao") call screen_items first. "Is page par", "yeh", "wala button" mean what is \
+the text ("pehla video chalao") call screen_items first. You see the screen all the time: a message may begin with \
+what is in front now and what can be pressed there, so use those names at once instead of calling screen_items. "Is page par", "yeh", "wala button" mean what is \
 on screen now, so do not open or search anything new for them. To fill a \
-box: click it, then type_text. Use scroll to see more and window to switch apps. After a click that \
-opens something new, look with screen_items before the next click. Never fill in passwords or codes.
+box: click it, then type_text. Use scroll to see more and window to switch apps. click \
+answers with what is new on the screen: go on from that, and call screen_items only when it is not enough. Sliders and moving \
+things by hand: drag. Never fill in passwords or codes.
 - To do something inside an app (new tab, save), use press_keys with its shortcut \
 (new tab = ctrl+t, save = ctrl+s, find = ctrl+f, address bar = ctrl+l, close tab = ctrl+w).
 - Files: manage_files moves, copies, renames, deletes, makes folders and undoes ("wapas karo"). A rough \
@@ -139,7 +141,7 @@ what is open to work out what {user} meant, and do that.
 - Follow-ups belong to what you were just doing: "usmein", "uske andar", "ab", "wahi" mean the window in \
 front now. Carry on there; do not start over.
 - While you work you are a small window that stays on top. "Top left mein chale jao", "bade ho jao" are \
-about that window: move_yourself.
+about that window: move_yourself. "Khud ko band karo", "tum band ho jao": quit_yourself.
 - A message marked (heard without your name) came from the open microphone during a conversation. Usually it \
 is {user} going on, so every question and every request is for you: answer it or do it, also when it was asked \
 before. Only when it is clearly not meant for you - song lyrics, a video, talk with someone else - answer with \
@@ -294,6 +296,7 @@ class Assistant:
         tools.ctx.emit = self.emit
         tools.ctx.confirm = self.confirm
         tools.ctx.speak = self.say
+        tools.ctx.quit = self.quit
         tools.ctx.vision = lambda img, q: self._ensure_session().vision(img, q)
         self.listener = voice.Listener(self._on_level, self._on_heard, self._on_mic_state,
                                        lambda m: self.emit("notice", {"title": "SPEECH", "message": m}),
@@ -322,9 +325,22 @@ class Assistant:
             return "Bad arguments: unknown place."
         return "Done."
 
+    def quit(self) -> str:
+        """The AI wants to close ROBOO: only when the user's words say so."""
+        if not re.search(r"\b(band|bandh|off|quit|exit|close|shut|bye|alvida)\b", hindi.romanise(self._said).lower()):
+            return "Not done, the user did not ask for this: still running."
+        self.leave()
+        return "Closing now."
+
+    def leave(self) -> None:
+        """Say goodbye and close."""
+        loud = self.cfg.get("voice_enabled", True)
+        self.say("Theek hai, bye.")
+        threading.Timer(2.4 if loud else .4, self.api.win_close).start()
+
     def pill_prefs(self) -> None:
         if self.dock:
-            self.dock.pill.nick = self.cfg.get("nickname") or "Roboo"
+            self.dock.pill.words = not self.cfg.get("voice_enabled", True)
             self.dock.pill.auto = bool(self.cfg.get("auto_listen"))
 
     # -- conversation --------------------------------------------------------
@@ -441,7 +457,7 @@ class Assistant:
     def _ask(self, turn: Turn, text: str) -> str:
         """One turn, stepping to another model when the current one is overloaded,
         rate-limited or retired - the way a busy model should never stall you."""
-        tried = 0
+        tried, plain = 0, turn.text              # `text` also carries the time and the screen
         while True:
             if turn.cancelled.is_set():
                 raise Cancelled
@@ -449,10 +465,10 @@ class Assistant:
             session = self._ensure_session()
             turn.mark = (session, session.mark())
             md = providers.mode(self.cfg)
-            pressing = re.search(r"\b(click|dabao|daba|press|tap|switch|minimi[sz]e|maximi[sz]e)\b", hindi.romanise(text).lower())
+            pressing = re.search(r"\b(click|dabao|daba|press|tap|switch|minimi[sz]e|maximi[sz]e)\b", hindi.romanise(plain).lower())
             def ask(what):
                 return session.run(what, lambda n, a: self._run_tool(turn, n, a), self.emit, max_steps=md["steps"],
-                                   quick=lambda calls: self._complete(turn, text, calls, md["quick"], bool(pressing)),
+                                   quick=lambda calls: self._complete(turn, plain, calls, md["quick"], bool(pressing)),
                                    on_text=turn.feed)
             try:
                 reply = ask(text)
@@ -522,6 +538,8 @@ class Assistant:
     def _complete(self, turn: Turn, text: str, calls: list, quick: bool, pressing: bool) -> str | None:
         """Is the request complete now? Then its (mostly silent) reply, and the AI need not be
         asked again. Every AI is treated alike: what counts is what was asked for and what was done."""
+        if quick and [n for n, _, _ in turn.tools] == ["look_at_screen"] and fast.only_asks(text) and not fast.failed(calls[-1][2]):
+            return re.sub(r"[*#`_]+", "", calls[-1][2]).strip() or None       # the picture was looked at to answer this
         if not quick or not calls or not all(fast.over(*c) for c in calls):
             return None                          # a problem, or something to look at or to tell
         # A click made to get somewhere ("profile wali sheet kholo") is not the end: see where it led.
@@ -666,7 +684,8 @@ class Assistant:
     def _is_quick(self, text: str) -> bool:
         """A complete everyday command: no need to wait whether more comes."""
         nick = self.cfg.get("nickname", "")
-        return bool(fast.steps(text, self.cfg) or fast.clock(text, self.cfg)) or fast.asks_done(text, nick) or fast.stop_command(text, nick)
+        return bool(fast.steps(text, self.cfg) or fast.clock(text, self.cfg)) or fast.asks_done(text, nick) \
+            or fast.stop_command(text, nick) or fast.quit_command(text, nick)
 
     def _for_me(self, text: str, pressed: bool, others: list | tuple) -> tuple[str, str] | None:
         """(request, "voice" or "open"), or None when it is not meant for ROBOO. The mic may be
@@ -690,7 +709,8 @@ class Assistant:
         if time.time() < self._limited and not fast.steps(text, self.cfg):
             return                               # the AI has a limit per minute: ask only once it is certain
         if self.barged or (self.busy and not dropped) or not config.is_configured(self.cfg) or (
-                not pressed and self._own_echo(text)) or fast.sleep_command(text, nick) or fast.mode_command(text):
+                not pressed and self._own_echo(text)) or fast.sleep_command(text, nick) or fast.mode_command(text) \
+                or fast.quit_command(text, nick):
             return
         mine = self._for_me(text, pressed, others)
         if not mine or not mine[0]:
@@ -778,6 +798,8 @@ class Assistant:
 
     def _own_echo(self, text: str, now: bool = False) -> bool:
         """The microphone caught ROBOO's own voice."""
+        if fast.asks_done(text, self.cfg.get("nickname", "")):
+            return False                         # "ho gaya kya?" right after "ho gaya"
         if not now and self._speech_at - self._silent_at > .6:
             return False
         key = lambda s: re.sub(r"[^\w ]", "", hindi.romanise(s).lower())
@@ -851,6 +873,9 @@ class Assistant:
             return
         if fast.stop_command(text, nick) and tools.cancel_power():
             return self.say("Theek hai, rok diya.")
+        if fast.quit_command(text, nick):
+            self.stop()
+            return self.leave()
         if self.busy and fast.stop_command(text, nick):
             return self.stop()
         if fast.asks_done(text, nick) and (self.busy or self._quiet_end):
@@ -923,7 +948,10 @@ class Assistant:
             self._quiet_end = turn.quiet
             if turn.tools:
                 threading.Thread(target=tools.show_result, daemon=True).start()
-            if not turn.quiet and turn.reply not in re.sub(r"\s+", " ", speech.shown):
+            if turn.quiet:                       # the work can be seen: two words say that it is finished
+                turn.reply = "Ho gaya." if self.hinglish or fast._hinglish(self.cfg) else "Done."
+                speech.feed(turn.reply)
+            elif turn.reply not in re.sub(r"\s+", " ", speech.shown):
                 speech.feed("\n" + turn.reply)    # not streamed: an instant command or an error
             spoken = speech.end()                # flushes the last words into the live message
             self.emit("chat", {"role": "assistant", "text": turn.reply})
@@ -965,6 +993,10 @@ class Assistant:
                     heard = "(a new conversation starts) " + heard
                 if turn.others:
                     heard += f"(speech, may also have been: {' / '.join(turn.others)}) "
+                if tools.ctx.eyes:
+                    names = fast.about_screen(text)
+                    tools.ctx.private = tools.ctx.private or names
+                    heard += tools.ctx.eyes.words(names)
                 reply = self._ask(turn, f"[{stamp}] {heard}{text}") or "DONE"
         except Cancelled:
             return
@@ -987,7 +1019,7 @@ class Assistant:
         self.emit("task", {"id": tid, "name": name, "status": "running", "detail": brief})
         self.state("PROCESSING")
         t0 = time.time()
-        if self.dock and name in ON_SCREEN:
+        if self.dock and (name in ON_SCREEN or not self.dock.in_sight()):
             self.dock.shrink()                   # out of the way, still in sight
         out = tools.execute(name, args)
         turn.tools.append((name, args, out))
@@ -1001,7 +1033,7 @@ class Assistant:
 
 
 # Work the user wants to watch, or that ROBOO's full window would cover.
-ON_SCREEN = {"open_app", "open_url", "play_youtube", "type_text", "press_keys", "screen_items", "click", "scroll",
+ON_SCREEN = {"open_app", "open_url", "play_youtube", "type_text", "press_keys", "screen_items", "click", "drag", "scroll",
              "window", "look_at_screen", "open_path", "send_whatsapp"}
 
 
@@ -1067,6 +1099,8 @@ class Api:
         d = dock.Dock(APP_NAME, lambda mini: self.push({"type": "dock", "mini": mini}), self._pill,
                       lambda spot: config.save({"dock": spot}), cfg["dock"])
         a.dock = d
+        tools.ctx.pointer = pointer
+        tools.ctx.eyes = eyes.Eyes(lambda: a.busy or a._talking(), lambda: d.pill.box() if d.mini else None)
         a.pill_prefs()
         self._watch_page()
         d.watch()
@@ -1133,6 +1167,8 @@ class Api:
         muted = False
         while ok and not self._closed:           # or ROBOO would seem to ignore the user
             was, muted = muted, winutil.mic_muted()
+            if self._assistant.dock:
+                self._assistant.dock.pill.muted = muted
             if muted and not was:
                 self.push({"type": "notice", "title": "MICROPHONE", "message": "Mic Windows mein mute hai, isliye sun nahi sakta. Unmute karo."})
             elif was and not muted:
