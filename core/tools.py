@@ -1041,6 +1041,11 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
         ctx.pointer.glide(*it.middle)
     pyautogui.click(*it.middle, clicks=2 if kind == "double" else 1, interval=0.06,
                     button="right" if kind == "right" else "left")
+    if it.role == "text box" and kind == "single" and it.name != "text box":
+        for _ in range(8):
+            time.sleep(.05)
+            if it.name in screen.focused()[0]:
+                return f"Clicked text box '{it.name}' in {title}. The cursor is in it now."
     more = f" ({len(found)} matches; nth picks another)" if len(found) > 1 else ""
     return f"Clicked {it.role} '{it.name}' in {title}.{more} {_outcome(hwnd, before)}"
 
@@ -1134,7 +1139,7 @@ def scroll(direction: str, pages: float = 1) -> str:
     hwnd = winutil.target()
     if _settle() or not hwnd or not winutil.focus(hwnd):
         return "Could not find a window to scroll."
-    if direction in ("top", "bottom"):
+    if direction in ("top", "bottom") and not IS_MAC:       # there the keys only move the cursor in a text box
         pyautogui.hotkey("ctrl", "home" if direction == "top" else "end")
     else:
         l, t, r, b = winutil.box(hwnd)
@@ -1143,8 +1148,9 @@ def scroll(direction: str, pages: float = 1) -> str:
             ctx.pointer.glide((l + r) // 2, (t + b) // 2)
         else:
             pyautogui.moveTo((l + r) // 2, (t + b) // 2)
-        for _ in range(max(1, min(10, round(float(pages))))):
-            pyautogui.scroll(-600 if direction == "down" else 600)
+        far = direction in ("top", "bottom")
+        for _ in range(3 if far else max(1, min(10, round(float(pages))))):
+            pyautogui.scroll((-1 if direction in ("down", "bottom") else 1) * (60000 if far else 600))
     return f"Scrolled {direction}."
 
 

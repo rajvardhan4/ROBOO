@@ -2,7 +2,7 @@
 
 # ROBOO — your own holographic AI assistant
 
-A JARVIS-style desktop assistant for Windows with a fully animated sci-fi HUD. Name it anything you
+A JARVIS-style desktop assistant for Windows and Mac with a fully animated sci-fi HUD. Name it anything you
 like, plug in **any** AI provider's API key, and talk to it or type to it. It answers out loud and
 can control your computer.
 
@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-You can also double-click `run.bat`. On first launch the setup screen asks for:
+On Windows you can also double-click `run.bat`. On first launch the setup screen asks for:
 
 | Field | What it does |
 |---|---|
@@ -25,6 +25,17 @@ You can also double-click `run.bat`. On first launch the setup screen asks for:
 
 Change any of these later from **⚙ SETTINGS**, which also has 6 colour themes, "always listening",
 and "speak replies".
+
+## On a Mac
+
+macOS 14 or newer, Apple Silicon or Intel. Download it from the [releases](https://github.com/rajvardhan4/ROBOO/releases), or run it with Python as above.
+
+- The app is not signed by Apple: after the first try, allow it in System Settings → Privacy & Security → **Open Anyway**.
+- macOS asks for three permissions: **Microphone** (to hear you), **Accessibility** (to click and type) and **Screen Recording**
+  (to see the screen). Open ROBOO again afterwards. An update may need them once more.
+- Shortcuts are said and written the Windows way and turned into the Mac's own: ctrl+c becomes ⌘C, alt+f4 becomes ⌘Q. "Notepad" is
+  TextEdit, "file explorer" is the Finder.
+- The API key is kept in your Keychain. Talk from any app with **Ctrl+Option+Space**.
 
 ## Supported AI providers
 
@@ -68,7 +79,7 @@ still knows what you talked about before; if it was closed in the middle of a jo
 
 "Khud ko band karo" or "band ho jao" closes ROBOO ("band karo" alone only stops what it is doing).
 
-## Skills (29)
+## Skills (31)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
@@ -95,11 +106,11 @@ A web page or file can contain text meant to trick an AI, so ROBOO does not rely
   close, overwrite or shut down happens **only when your own words asked for it** ("bhejo", "delete karo", ...).
   If a page or a file talks the AI into it, the tool refuses and ROBOO tells you; a plain "haan" then allows it.
 - A shutdown or restart waits 15 seconds: "ruko" calls it off. Password boxes are never filled in.
-- Deleted files go to the Recycle Bin. Files are never overwritten, moves and renames can be
+- Deleted files go to the Recycle Bin (the Trash on a Mac). Files are never overwritten, moves and renames can be
   undone ("wapas karo"), and Windows and program folders are off limits.
 - ROBOO never builds shell commands from the AI's text, and opens only normal web links.
 - Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
-- The API key is encrypted for your Windows account.
+- The API key is encrypted for your Windows account, or kept in the Keychain on a Mac.
 
 This makes tricks much harder, not impossible, and ROBOO can mishear you: keep an eye on it for things that cannot be undone.
 
@@ -119,7 +130,7 @@ The chat, memory and reminders are plain files in `data/`. **RESET** deletes the
 ```
 main.py              pywebview window + JS bridge (Api) + Assistant (turn loop)
 core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessions + tool loop
-core/tools.py        the 29 skills, each a function + JSON schema
+core/tools.py        the 31 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
@@ -130,7 +141,8 @@ core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
 core/winutil.py      windows, focus, folders;  core/reminders.py, core/history.py
-tests/               python -m unittest discover tests
+core/mac.py          all of that for macOS: windows, Accessibility, mouse, keyboard, Keychain
+tests/               python -m unittest discover tests;  mac_live.py tries a real Mac (GitHub's, see .github/workflows)
 web/index.html       HUD layout
 web/style.css        themes, chamfered holo panels, glow, motion
 web/hud.js           canvas renderers: reactor, particle sphere, globe, radar, gauges, waveform

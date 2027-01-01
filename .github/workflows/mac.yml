@@ -23,6 +23,8 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -q -r requirements.txt pyinstaller
+      - name: Let Chrome open without Apple's first-time question
+        run: sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" || true
       - name: Unit tests
         if: always()
         run: python -m unittest discover tests

@@ -46,6 +46,10 @@ _unblock_bundle()
 if sys.platform == "darwin":                     # the packed app finds no certificates by itself
     import certifi
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    # The server for ROBOO's own page looks up the name of 127.0.0.1. A Mac asks the whole local network for it:
+    # half a minute of waiting, and a question to the user about "devices on local networks".
+    import socket
+    socket.getfqdn = lambda name="": name or "localhost"
 
 # Let the page play the assistant's voice without a click first. DirectComposition
 # is off because on some GPU drivers it presents a frameless WebView2 window as

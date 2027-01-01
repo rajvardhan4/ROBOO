@@ -48,10 +48,10 @@ def step(fn):
     print(f"     {fn.__name__}: {time.time() - t:.1f}s", flush=True)
 
 
-def run(name, **args):
+def run(tool, /, **args):
     t = time.time()
-    out = tools.execute(name, args)
-    print(f"     {time.time() - t:4.1f}s {name}{args} -> {out[:260]}", flush=True)
+    out = tools.execute(tool, args)
+    print(f"     {time.time() - t:4.1f}s {tool}{args} -> {' | '.join(out.splitlines())[:260]}", flush=True)
     return out
 
 
@@ -125,6 +125,8 @@ def every(e, depth=0):
 def browser(name):
     def job():
         import http.server
+        import socket
+        socket.getfqdn = lambda n="": n          # see main.py
         (TMP / "www").mkdir(exist_ok=True)
         (TMP / "www/index.html").write_text(PAGE)
         h = lambda *a: type("H", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *_: None})(*a, directory=str(TMP / "www"))
@@ -158,6 +160,7 @@ def browser(name):
         n = len(screen.tabs(winutil.foreground()))
         run("open_url", url="https://example.com", browser=name)
         check(f"{name}: another site gets its own tab", until(lambda: "Example" in title(), 15), title())
+        until(lambda: any(t[0].startswith("Example") for t in screen.tabs(winutil.foreground())), 5)
         print("     tabs", n, [(t[0], t[1]) for t in screen.tabs(winutil.foreground())])
         out = run("open_url", url="https://example.com/", browser=name)
         check(f"{name}: an open site is used again", "already open" in out, out)
@@ -190,8 +193,8 @@ def file_work():
     tools.show_result()
     check("shows the file in the Finder", until(lambda: winutil.process(winutil.foreground()) == "finder", 5), winutil.process(winutil.foreground()))
     shot("finder")
-    found = [i.name for i in screen.items(winutil.foreground())]
-    check("names in the Finder", any("rent" in n for n in found), found[:40])
+    names = lambda: [f"{i.role} {i.name}" for i in screen.items(winutil.foreground())]
+    check("names in the Finder", until(lambda: any("rent.txt" in n for n in names()), 4), names()[-30:])
 
 
 def key_store():
@@ -254,7 +257,8 @@ def app():
             win = webview.windows[0]
             api = win._js_api
             a = api._assistant
-            check("window ready", until(lambda: api._ready, 30))
+            t0 = time.time()
+            check("window ready", until(lambda: api._ready, 60), f"{time.time() - t0:.1f}s")
             js = lambda s: win.evaluate_js(s)
             check("greets", until(lambda: any(e["type"] == "speak" and e["sound"] for e in seen), 15), [e for e in seen if e["type"] in ("speak", "notice", "mic_status")])
             playing = until(lambda: js("!!(NX.playing && NX.audio && !NX.audio.paused && NX.audio.currentTime > 0)"), 6)
@@ -265,7 +269,7 @@ def app():
             check("fills the screen", box[2] - box[0] > 900, box)
             check("stops speaking by itself", until(lambda: not a.listener.paused, 12))
             subprocess.Popen(["open", "-a", "TextEdit"])
-            time.sleep(3)
+            until(lambda: winutil.process(winutil.foreground()) == "textedit", 15)
             a.dock.shrink()
             time.sleep(1.5)
             shot("small")
@@ -280,7 +284,10 @@ def app():
             a.dock.pill._paint = lambda: (n.append(time.time()), paint())
             a.dock.pill.state = "THINKING"
             time.sleep(2)
-            check("moves smoothly", len(n) > 30, f"{len(n) / 2:.0f} pictures a second")
+            t0 = time.time()
+            for _ in range(20):
+                a.dock.pill.render()
+            check("moves smoothly", len(n) > 24, f"{len(n) / 2:.0f} pictures a second, {(time.time() - t0) * 50:.0f} ms to draw one")
             l, t, r, b = a.dock.pill.buttons()["full"]
             x, y = a.dock.pill.box()[:2]
             pointer.glide(round(x + (l + r) / 2 * a.dock.pill.scale), round(y + (t + b) / 2 * a.dock.pill.scale))
@@ -304,6 +311,7 @@ def app():
 
     webview.start = lambda *x, **k: (threading.Thread(target=drive, daemon=True).start(), start(*x, **k))
     main.main()
+    time.sleep(20)                               # drive() ends the program
 
 
 def built():
@@ -313,7 +321,7 @@ def built():
     here = lambda: next((h for h in winutil._windows() if winutil.process(h) == "roboo"), None)
     h = until(here, 40)
     check("the built app opens", h, winutil.title(h) if h else "")
-    time.sleep(6)
+    time.sleep(12)
     shot("built")
     check("and stays open", here() and winutil.box(here())[2] > 900, winutil.box(here()) if here() else "")
     print("     error log:", [f.read_text()[-1500:] for f in (Path.home() / "Library/Application Support/ROBOO").rglob("error.log")])

@@ -47,7 +47,7 @@ class Tools(unittest.TestCase):
         url = "https://example.com/?a=1&calc"
         with mock.patch.object(tools, "_exe", lambda n: "C:/b.exe"):
             tools.execute("open_url", {"url": url, "browser": "chrome"})
-        self.assertEqual(self.Popen.call_args.args[0], ["C:/b.exe", url])
+        self.assertEqual(self.Popen.call_args.args[0], (["open", "-a"] if winutil.IS_MAC else []) + ["C:/b.exe", url])
 
     def test_only_web_links(self):
         for bad in ("file:///C:/x", "javascript:alert(1)", "ms-settings:", "https://a.b/\ncalc",
@@ -291,6 +291,7 @@ class Tools(unittest.TestCase):
         for app in ("windowsterminal", "powershell", "explorer", ""):
             self.assertFalse(self._keys(app, ("type_text", {"text": "calc"}))[1], app)
 
+    @unittest.skipIf(winutil.IS_MAC, "programs are found in another way there: mac_live.py")
     def test_close_app(self):
         procs = [mock.Mock(info={"name": n}, pid=i) for i, n in enumerate(
             ["Spotify.exe", "WhatsApp.Root.exe", "WindowsTerminal.exe", "explorer.exe"], 9000)]
@@ -301,7 +302,9 @@ class Tools(unittest.TestCase):
                 self.assertIn("not found", tools.execute("close_app", {"name": name}), name)
 
     def test_brightness_failure_is_reported(self):
-        with mock.patch.object(tools.subprocess, "run", return_value=mock.Mock(returncode=1)):
+        how = mock.patch("core.mac.brightness", return_value=False) if winutil.IS_MAC else \
+            mock.patch.object(tools.subprocess, "run", return_value=mock.Mock(returncode=1))
+        with how:
             self.assertTrue(fast.failed(tools.execute("set_brightness", {"level": 50})))
 
     def test_long_link_after_private_read_asks(self):
@@ -979,7 +982,10 @@ class Turns(unittest.TestCase):
         with mock.patch.object(tools.subprocess, "Popen") as run, mock.patch.object(tools.ctx, "confirm", lambda *_: True):
             tools.execute("power", {"action": "shutdown"})
             self.a.submit("ruko")
-            self.assertEqual(run.call_args.args[0], ["shutdown", "/a"])
+            if winutil.IS_MAC:
+                self.assertTrue(tools.mac._down.finished.is_set())
+            else:
+                self.assertEqual(run.call_args.args[0], ["shutdown", "/a"])
             self.assertFalse(tools.cancel_power())
 
     def test_open_mic_needs_the_name(self):

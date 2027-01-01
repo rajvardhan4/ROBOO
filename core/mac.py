@@ -310,16 +310,30 @@ def _text(v) -> str:
     return re.sub(r"\s+", " ", v).strip() if isinstance(v, str) else ""
 
 
+_asked: set = set()                              # (window, title) whose page was given time to describe itself
+
+
 def items(h) -> list[tuple]:
     """[(name, role, box, slider position)] of everything visible that can be pressed in this window."""
+    out, empty_page = _read(h)
+    if empty_page and (h, title(h)) not in _asked:
+        _asked.add((h, title(h)))
+        end = time.time() + 2                    # a browser begins with that only when it is first asked
+        while empty_page and time.time() < end:
+            time.sleep(.1)
+            out, empty_page = _read(h)
+    return out
+
+
+def _read(h) -> tuple[list[tuple], bool]:
     pid, root = _pid(h), _element(h)
     if root is None:
-        return []
+        return [], False
     app = AX.AXUIElementCreateApplication(pid)
     _wake(pid, app)
-    out, seen, end = [], set(), time.time() + 1.5
+    out, seen, end, pages = [], set(), time.time() + 1.5, [0, 0]     # web pages, and how many have content
 
-    def walk(e, clip, page: bool, depth: int) -> str:
+    def walk(e, clip, page: bool, depth: int, row: bool = False) -> str:
         """Notes what can be pressed below `e`. Returns the first text in it, which names a row or a link."""
         if time.time() > end or depth > 60 or len(out) > 1500:
             return ""
@@ -334,15 +348,18 @@ def items(h) -> list[tuple]:
             if role in ("AXScrollArea", "AXWebArea"):
                 clip = inside
         page = page or role == "AXWebArea"
+        if role == "AXWebArea":
+            pages[0] += 1
+            pages[1] += bool(_children(a))
         name = _text(a.get("AXTitle")) or _text(a.get("AXDescription"))
         below = ""
         for c in _children(a):
-            first = walk(c, clip, page, depth + 1)
+            first = walk(c, clip, page, depth + 1, row or role == "AXRow")
             below = below or first
         kind = _ROLES.get(role)
         if role == "AXRadioButton" and a.get("AXSubrole") == "AXTabButton":
             kind = "tab"
-        if kind and not (role == "AXImage" and page):
+        if kind and not (role == "AXImage" and (page or row)):
             if kind == "text box":
                 name = name or _text(a.get("AXPlaceholderValue")) or "text box"
             name = name or below or (_text(a.get("AXValue")) if kind in ("dropdown", "button") else "")
@@ -355,7 +372,7 @@ def items(h) -> list[tuple]:
                 except (TypeError, ValueError, ZeroDivisionError):
                     pass
             if name and b and b[2] - b[0] > 3 and b[3] - b[1] > 3 and (name[:120], inside) not in seen \
-                    and not (role == "AXCell" and out and out[-1][0] == name[:120]):
+                    and not (kind == "item" and out and out[-1][:2] == (name[:120], "item")):     # a cell and its row
                 seen.add((name[:120], inside))
                 out.append((name[:120], kind, inside, at))
         return name or below or (_text(a.get("AXValue")) if role in ("AXStaticText", "AXTextField", "AXHeading") else "")
@@ -364,7 +381,7 @@ def items(h) -> list[tuple]:
     bar = _get(app, "AXMenuBar")
     if bar is not None:
         walk(bar, (0, 0, 100000, 100000), False, 0)
-    return out
+    return out, pages[0] > pages[1]
 
 
 def _focused():
