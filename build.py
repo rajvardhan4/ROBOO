@@ -36,6 +36,7 @@ PyInstaller.__main__.run([
     "--windowed",                                   # no console window
     "--noconfirm", "--clean",
     f"--add-data={HERE / 'web'}:web",               # the HUD
+    "--collect-data=tzdata",                        # time zones for the calendar
     *[f"--exclude-module={m}" for m in EXCLUDE],
     *([
         f"--icon={HERE / 'assets' / 'roboo.png'}",

@@ -18,7 +18,7 @@ from core.hindi import romanise
 
 # Tools that only look things up - repeating them changes nothing on the PC.
 READ_ONLY = {"web_search", "get_weather", "system_status", "list_files", "read_file",
-             "look_at_screen", "wait", "screen_items"}
+             "look_at_screen", "wait", "screen_items", "check_mail", "read_mail", "calendar"}
 
 _FAIL = ("failed", "could not", "not found", "unknown tool", "bad arguments",
          "not done", "not available")

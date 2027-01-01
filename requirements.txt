@@ -16,6 +16,10 @@ numpy==2.5.1
 SpeechRecognition==3.17.0   # speech -> text (free Google recogniser, no key)
 edge-tts==7.4.3             # text -> speech (Microsoft neural voices, no key).
                             # Update this one if the voice stops: old versions get refused
+# Calendar (core/agenda.py): repeating events and time zones
+python-dateutil==2.9.0.post0
+tzdata==2026.6
+
 # Voice ID (core/voiceid.py). There is no package for Intel Macs: everything else works without it
 onnxruntime==1.32.0; sys_platform == "win32" or platform_machine == "arm64"
 

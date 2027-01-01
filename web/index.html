@@ -107,6 +107,23 @@
           <div class="hint">Your own voice: 1-2 minutes of clear speech, MP3 or WAV. ElevenLabs allows this only on a paid plan.</div>
         </details>
       </div>
+      <div class="f span2 settings-only link" id="gmail">Gmail (optional)
+        <div class="keyrow">
+          <input id="gAddr" type="email" autocomplete="off" placeholder="Your Gmail address">
+          <input id="gPass" type="password" autocomplete="off" placeholder="App Password (16 letters)">
+          <button type="button" class="ghost" id="gOn" onclick="NX.gmailConnect()">Connect</button>
+          <button type="button" class="ghost off" onclick="NX.gmailOff()">Remove</button>
+        </div>
+        <div id="gMsg" class="hint"></div>
+      </div>
+      <div class="f span2 settings-only link" id="ical">Calendar, read only (optional)
+        <div class="keyrow">
+          <input id="cLink" type="password" autocomplete="off" placeholder="Secret address in iCal format">
+          <button type="button" class="ghost" id="cOn" onclick="NX.icalConnect()">Connect</button>
+          <button type="button" class="ghost off" onclick="NX.icalOff()">Remove</button>
+        </div>
+        <div id="cMsg" class="hint"></div>
+      </div>
       <div class="f span2 settings-only" id="vid">Voice ID: listen only to my voice (optional)
         <p id="vLine" class="readout"></p>
         <div class="keyrow">

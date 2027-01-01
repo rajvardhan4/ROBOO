@@ -27,6 +27,8 @@ const MOCK = {
   async save_prefs(v) { Object.assign(this._cfg, v); return this.get_state(); },
   _ev: { slots: { hi_m: { id: "aaaaaaaa1", name: "Demo Hindi man" }, hi_f: { id: "aaaaaaaa2", name: "Demo Hindi woman" }, en_m: { id: "aaaaaaaa3", name: "Demo English man" } },
     voices: [{ id: "aaaaaaaa1", name: "Demo Hindi man" }, { id: "aaaaaaaa2", name: "Demo Hindi woman" }, { id: "aaaaaaaa3", name: "Demo English man" }] },
+  async gmail_connect(a, p) { await sleep(300); return a && p ? { ok: true } : { ok: false, error: "Poora Gmail address daalo." }; }, async gmail_off() { return { ok: true }; },
+  async ical_connect(l) { await sleep(300); return l ? { ok: true, events: 12 } : { ok: false, error: "Ye iCal link nahi lagta." }; }, async ical_off() { return { ok: true }; },
   async voice_begin() { await sleep(300); return { ok: true, lines: ["Raj, YouTube kholo.", "Kal subah yaad dilana.", "Aaj mausam kaisa hai?"] }; }, async voice_line() { await sleep(700); return { ok: true }; }, async voice_learn() { return { ok: true }; },
   async voice_try() { await sleep(700); return { ok: true, score: .71, limit: .42, mine: true }; }, async voice_forget() { return { ok: true }; },
   async eleven_connect(k) { await sleep(600); return k ? { ok: true, ...this._ev } : { ok: false, error: "Pehle ElevenLabs ki API key daalo." }; },
@@ -516,7 +518,7 @@ const NX = {
     $("setupKicker").textContent = settings ? "Settings" : "Welcome";
     $("activateBtn").querySelector("span").textContent = settings ? "Save" : "Start";
     this.loadForm();
-    if (settings) { this.elevenLoad(); this.voiceShow(); }
+    if (settings) { this.elevenLoad(); this.voiceShow(); this.linksShow(); }
     $("setup").classList.add("show");
     setTimeout(() => $(settings ? "fNick" : "fNick").focus(), 300);
   },
@@ -530,6 +532,30 @@ const NX = {
 
   // ── ElevenLabs: four voices, each can be swapped ─────────────────
   SLOTS: { hi_m: "Hindi \u2642\uFE0E", hi_f: "Hindi \u2640\uFE0E", en_m: "English \u2642\uFE0E", en_f: "English \u2640\uFE0E" },
+  // ── Gmail and calendar ──────────────────────────────────────────
+  linkSay(id, text, kind) { const m = $(id); m.textContent = text; m.className = "hint " + (kind || ""); },
+  linksShow() {
+    const c = this.st.config;
+    $("gmail").classList.toggle("on", !!c.has_gmail); $("ical").classList.toggle("on", !!c.has_ical);
+    $("gAddr").value = $("gPass").value = $("cLink").value = "";
+    $("gAddr").placeholder = c.has_gmail ? "Connected" : "Your Gmail address";
+    $("cLink").placeholder = c.has_ical ? "Connected" : "Secret address in iCal format";
+    this.linkSay("gMsg", c.has_gmail ? "On. ROBOO reads every mail out to you and sends it only after your \u201chaan\u201d." :
+      "1. Turn on 2-Step Verification for your Google account. 2. Open myaccount.google.com/apppasswords and create one named ROBOO. 3. Paste its 16 letters here, never your normal password.");
+    this.linkSay("cMsg", c.has_ical ? "On. ROBOO can read your meetings, not change them." :
+      "Google Calendar on a computer \u2192 Settings \u2192 your calendar \u2192 Integrate calendar \u2192 copy \u201cSecret address in iCal format\u201d. Who has this link can read your calendar: give it to nobody else.");
+  },
+  async linkDo(btn, msg, flag, on, job) {
+    const b = $(btn); b.disabled = true; this.linkSay(msg, "One moment...");
+    const r = await job(); b.disabled = false;
+    if (!r.ok) return this.linkSay(msg, r.error, "bad");
+    this.st.config[flag] = on; this.linksShow(); this.linkSay(msg, on ? "Connected." : "Removed.", "ok");
+  },
+  gmailConnect() { return this.linkDo("gOn", "gMsg", "has_gmail", true, () => this.api.gmail_connect($("gAddr").value.trim(), $("gPass").value)); },
+  gmailOff() { return this.linkDo("gOn", "gMsg", "has_gmail", false, () => this.api.gmail_off()); },
+  icalConnect() { return this.linkDo("cOn", "cMsg", "has_ical", true, () => this.api.ical_connect($("cLink").value.trim())); },
+  icalOff() { return this.linkDo("cOn", "cMsg", "has_ical", false, () => this.api.ical_off()); },
+
   // ── voice ID ────────────────────────────────────────────────────
   voiceSay(text, kind) { const m = $("vMsg"); m.textContent = text; m.className = "hint " + (kind || ""); },
   voiceShow() {

@@ -45,11 +45,14 @@ DEFAULTS: dict = {
     "auto_listen": False,      # keep the mic open between turns
     "eleven_key": "",          # ElevenLabs, optional: real human voices (core/eleven.py)
     "eleven_voices": {},       # {"hi_m": {"id", "name"}, "hi_f", "en_m", "en_f"}
+    "gmail_address": "",       # optional: core/mail.py
+    "gmail_password": "",      # a Google app password, not the account's own
+    "ical_link": "",           # optional: the calendar's secret address, core/agenda.py
     "dock": "bottom-right",    # where the small window sits (dock.SPOTS, or "x,y")
     "mode": "fast",            # low | medium | fast | superfast  (see providers.MODES)
 }
 
-SECRET = ("api_key", "eleven_key")               # encrypted in the file, never sent to the page
+SECRET = ("api_key", "eleven_key", "gmail_address", "gmail_password", "ical_link")   # encrypted in the file, never sent to the page or the AI
 _lock = threading.RLock()
 
 

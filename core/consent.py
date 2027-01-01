@@ -12,7 +12,7 @@ from core.hindi import romanise
 
 _CLOSE = r"band|close|quit|exit|kill|hata|nikal|बंद|हटा"
 _DELETE = r"delete|remove|hata|mita|uda|saaf|trash|clear|empty|erase|discard|uninstall|reset|format|डिलीट|हटा|मिटा"
-_SEND = r"send|sent|bhej|message|messege|msg|whatsapp|reply|jawab|post|publish|share|tweet|submit|mail|bol do|keh do|भेज|मैसेज|सेंड"
+_SEND = r"send|sent|bhej|message|messege|msg|whatsapp|reply|jawab|post|publish|share|tweet|submit|e?mail (?:kar|kr|do|likh)|bol do|keh do|भेज|मैसेज|सेंड"
 _MONEY = r"buy|pay|order|purchase|checkout|book|recharge|subscribe|donate|transfer|khareed|kharid|mangwa|paise|खरीद|ऑर्डर"
 _WRITE = r"likh|write|type|save|bana|create|make|replace|overwrite|badal|change|update|edit|daal|dal do|add|लिख|बना"
 _RUN = r"chala|run|khol|open|install|start|launch|play|setup|खोल|चला"
@@ -23,6 +23,7 @@ _DO = (r"kar|karo|kr|kro|kijiye|do|de|dena|jao|aao|open|click|press|tap|dabao|da
 _ANY = "|".join((_CLOSE, _DELETE, _SEND, _MONEY, _WRITE, _RUN, _SHELL, r"search|dhoond|login|scroll|select|chun|lagao"))
 
 _NEEDS = {
+    "DRAFT MAIL": rf"{_SEND}|{_WRITE}|mail|draft|ड्राफ्ट|मेल", "REMEMBER": r"yaad|remember|aage se|hamesha|humesha|always|never|note|save|mat |don.?t|naam|name|bula|call me|याद",
     "CLOSE APPLICATION": _CLOSE, "DELETE": _DELETE, "SEND WHATSAPP": _SEND,
     "SHUTDOWN COMPUTER": r"shut ?down|band|off|शटडाउन|बंद", "RESTART COMPUTER": r"restart|reboot|dobara|रीस्टार्ट",
     "SLEEP COMPUTER": r"sleep|sula|so ja|hibernate|स्लीप",
@@ -85,6 +86,16 @@ def deletes(title: str, detail: str) -> bool:
             or title == "TYPE TEXT" and "(terminal)" in detail and bool(_DELETE_COMMAND.search(detail)))
 
 
+def asks_once(title: str, detail: str) -> bool:
+    """Done only after a "haan" to exactly this, whatever was said before."""
+    return title == "SEND MAIL" or deletes(title, detail)
+
+
+def vague(title: str, detail: str) -> bool:
+    """Allowed by any request to do something: too little when a stranger's text may be behind it."""
+    return title == "OPEN LINK" or title not in _NEEDS and not (title == "CLICK" and any(p.search(detail.split("\n")[0]) for p, _ in _LABELS))
+
+
 def weighty(title: str, detail: str) -> bool:
     """Deleting, sending or paying: an unrecognised short voice may not allow it."""
     first = detail.split("\n")[0]
@@ -94,7 +105,7 @@ def weighty(title: str, detail: str) -> bool:
 
 def offer(title: str, detail: str) -> tuple[str, str]:
     """What a "haan" is good for: when something is deleted, exactly these things and no others."""
-    if not deletes(title, detail):
+    if not asks_once(title, detail):
         return title, ""
     # A thing without a name is described a little differently each time: its window has to do.
     return title, detail.rsplit("\n", 1)[-1] if "(picture)" in detail else detail

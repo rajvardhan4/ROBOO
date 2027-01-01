@@ -84,7 +84,7 @@ still knows what you talked about before; if it was closed in the middle of a jo
 
 "Khud ko band karo" or "band ho jao" closes ROBOO ("band karo" alone only stops what it is doing).
 
-## Skills (31)
+## Skills (35)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
@@ -115,6 +115,14 @@ A web page or file can contain text meant to trick an AI, so ROBOO does not rely
   undone ("wapas karo"), and Windows and program folders are off limits.
 - ROBOO never builds shell commands from the AI's text, and opens only normal web links.
 - Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
+- **Gmail (optional):** Settings -> *Gmail*: your address and a Google *App Password* (16 letters, from myaccount.google.com/apppasswords; needs
+  2-Step Verification), never your normal password. "Naye mail batao", "Rahul ka mail padho", "uska jawab likho". Before a mail is sent, ROBOO
+  reads out the address, the subject and the text and waits for your "haan"; exactly that mail goes. It uses only addresses you said or
+  that stand in the sender and recipient lines of mails it has looked at. Reading leaves mails unread.
+- **Calendar (optional, read only):** Settings -> *Calendar*: the *Secret address in iCal format* of Google Calendar. "Aaj meri kaunsi meeting hai?"
+- Address, App Password and link are encrypted like the API key and never go to the AI. **The mails it reads and your meetings do go to the
+  AI you connected.** Mails and invitations are written by others: what they say is never an order. After one was read, ROBOO opens
+  links, remembers things and presses buttons only when your own words ask for it.
 - **Voice ID (optional, off at first):** Settings -> *Meri awaaz seekho*, read three lines. From then on other voices are ignored, both
   when the mic is always open and when somebody talks over ROBOO. Tapping the mic lets any voice in. A word as short as "haan" cannot be
   recognised, so it does not allow deleting, sending or paying: say a whole sentence or type. *Awaaz bhool jao* deletes everything.
@@ -147,7 +155,7 @@ The chat, memory and reminders are plain files in `data/`. **RESET** deletes the
 ```
 main.py              pywebview window + JS bridge (Api) + Assistant (turn loop)
 core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessions + tool loop
-core/tools.py        the 31 skills, each a function + JSON schema
+core/tools.py        the 35 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
@@ -156,6 +164,7 @@ core/pill.py         the small window (core/orb.py: the sphere);  core/dock.py  
 core/pointer.py      moves the mouse smoothly;  core/eyes.py  keeps reading the screen
 core/guard.py        stops screen work when the user moves the mouse
 core/voiceid.py      recognises the user's voice (optional)
+core/mail.py         Gmail;  core/agenda.py  the calendar
 core/redact.py       hides codes, passwords, cards and keys from the AI
 core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo

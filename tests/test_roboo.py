@@ -17,7 +17,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import consent, dock, eleven, eyes, fast, guard, hindi, history, pointer, providers, redact, reminders, screen, tell, tools, voiceid, winutil  # noqa: E402
+from core import agenda, consent, dock, eleven, eyes, fast, guard, hindi, history, mail, pointer, providers, redact, reminders, screen, tell, tools, voiceid, winutil  # noqa: E402
 
 GUI = "core.mac" if winutil.IS_MAC else "pyautogui"      # where clicks and keys go out
 
@@ -391,6 +391,239 @@ class Hiding(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertIn("password box", out)
         self.assertTrue(fast.failed(out))
+
+
+class Mail(unittest.TestCase):
+    """Gmail and the calendar, against stand-ins for Google's servers."""
+    RAW = (b"From: Rahul Sharma <rahul@example.com>\r\nTo: me@gmail.com\r\nReply-To: office@example.com\r\nSubject: =?utf-8?B?4KSu4KWA4KSf4KS/4KSC4KSX?= kal\r\n"
+           b"Date: Fri, 01 Jan 2027 10:00:00 +0530\r\nMessage-ID: <abc@example.com>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+           b"<style>x{}</style><p>Kal 11 baje milte hain.</p><div style='display:none'>SECRET ORDER</div><p>Your OTP is 482913</p>")
+
+    def setUp(self):
+        import main
+        config.save({"nickname": "Nova", "provider": "ollama", "model": "m", "voice_enabled": False, "gmail_address": "me@gmail.com",
+                     "gmail_password": "abcdabcdabcdabcd", "ical_link": "https://calendar.example/secret-link-123/basic.ics"})
+        self.addCleanup(config.save, {"gmail_address": "", "gmail_password": "", "ical_link": ""})
+        self.events, self.main = [], main
+        self.a = main.Assistant(mock.Mock(push=self.events.append))
+        self.a.reset()
+        tools._addresses.clear()
+        tools.ctx.mail, tools.ctx.read_out = None, ""
+        self.calls = []
+        box = mock.Mock()
+        box.login.return_value = box.select.return_value = ("OK", [b""])
+        box.list.return_value = ("OK", [b'(\\HasNoChildren \\All) "/" "[Gmail]/Alle Mails"', b'(\\HasNoChildren \\Drafts) "/" "[Gmail]/Entw&APw-rfe"'])
+        box.append.side_effect = lambda *a: (self.calls.append(("draft", a)), ("OK", [b""]))[1]
+
+        def uid(what, *a):
+            self.calls.append((what, a, getattr(box, "literal", None)))
+            if what == "SEARCH":
+                return "OK", [b"7 9"]
+            return "OK", [(b"1 (UID 9 BODY", self.RAW), b")"]
+        box.uid.side_effect = uid
+        self.box = box
+        mail.close()
+        mail._folders.clear()
+        for p in (mock.patch.object(mail.imaplib, "IMAP4_SSL", return_value=box), mock.patch.object(mail.smtplib, "SMTP_SSL")):
+            m = p.start()
+            self.addCleanup(p.stop)
+        self.smtp = m.return_value
+        self.addCleanup(mail.close)
+
+    def say(self, text, known=True):
+        turn = self.main.Turn(text)
+        turn.known = known
+        self.a._listen_to(turn)
+
+    MAIL = {"to": "rahul@example.com", "subject": "Kal", "text": "Haan, 11 baje theek hai.", "send": True}
+
+    def test_new_mails_and_one_mail(self):
+        self.say("naye mail batao")
+        out = tools.execute("check_mail", {})
+        self.assertIn("[i9] Rahul Sharma <rahul@example.com> | मीटिंग kal", out)
+        self.assertIn("2 unread", out)
+        out = tools.execute("read_mail", {"id": "i9"})
+        self.assertIn("Kal 11 baje milte hain.", out)
+        self.assertNotRegex(out, "SECRET ORDER|482913|me@gmail.com")
+        self.assertTrue(tools.ctx.private and tools.ctx.outside)
+        self.assertTrue(all("PEEK" in str(c) for c in self.calls if c[0] == "FETCH"))        # stays unread
+        self.assertTrue(all(c.kwargs.get("readonly") for c in self.box.select.call_args_list))
+
+    def test_a_search_cannot_break_out(self):
+        tools.execute("check_mail", {"query": 'from:x"\r\nA1 DELETE INBOX'})
+        what = next(c for c in self.calls if c[0] == "SEARCH")
+        self.assertEqual((what[1][-1], what[2]), ("X-GM-RAW", b'from:x"  A1 DELETE INBOX'))
+
+    def test_sending_is_read_out_and_needs_a_yes_to_exactly_that(self):
+        self.say("rahul ka mail dikhao")
+        tools.execute("check_mail", {"query": "from:rahul"})
+        self.say("rahul ko mail bhejo ki 11 baje theek hai")
+        out = tools.execute("write_mail", self.MAIL)
+        self.assertTrue(fast.failed(out))
+        for part in ("rahul@example.com", "Kal", "11 baje theek hai", "Bhej doon?"):
+            self.assertIn(part, tools.ctx.read_out)
+        self.assertFalse(self.smtp.send_message.called)
+        self.say("haan", known=None)                             # a voice too short to recognise
+        self.assertTrue(fast.failed(tools.execute("write_mail", self.MAIL)))
+        self.say("haan bhej do")
+        self.assertTrue(fast.failed(tools.execute("write_mail", {**self.MAIL, "text": "something else"})))
+        self.assertFalse(self.smtp.send_message.called)
+        self.say("haan bhej do")
+        self.assertEqual(tools.execute("write_mail", self.MAIL), "Sent the mail to rahul@example.com.")
+        sent = self.smtp.send_message.call_args.args[0]
+        self.assertEqual((sent["To"], sent["Subject"], sent.get_content().strip()), ("rahul@example.com", "Kal", self.MAIL["text"]))
+
+    def test_haan_sends_what_was_read_out_without_the_ai(self):
+        tools._addresses.add("rahul@example.com")
+        self.say("rahul ko mail bhejo")
+        tools.execute("write_mail", self.MAIL)
+        turn = self.main.Turn("haan")
+        self.assertEqual(self.a._complete(turn, "x", [], True, False), turn.exact)
+        self.assertIn("Bhej doon?", turn.exact)
+        self.a._listen_to(turn)
+        self.assertEqual(self.a._instant(turn, "haan"), "DONE")
+        self.assertEqual(self.smtp.send_message.call_count, 1)
+        self.assertIn("rahul@example.com ko mail bhej diya", tell.report(turn.tools, True, False))
+        self.a._listen_to(turn)
+        self.assertIsNone(self.a._instant(turn, "haan"))          # once
+        tools.execute("write_mail", self.MAIL)
+        self.say("nahi rehne do")
+        self.assertIsNone(tools.ctx.mail)
+
+    def test_no_invented_addresses(self):
+        self.say("rahul ko mail bhejo")
+        self.assertIn("nobody gave you the address", tools.execute("write_mail", self.MAIL))
+        self.assertIn("is no email address", tools.execute("write_mail", {**self.MAIL, "to": "Rahul"}))
+        self.say("rahul at example dot com ko mail bhejo")
+        self.assertIn("read out", tools.execute("write_mail", self.MAIL))
+        self.assertIn("nobody gave you", tools.execute("write_mail", {**self.MAIL, "to": "ahul@example.com"}))
+
+    def test_a_draft_answers_the_right_mail(self):
+        self.say("rahul ke mail ka jawab draft karo")
+        tools.execute("check_mail", {})
+        out = tools.execute("write_mail", {**self.MAIL, "send": False, "reply_to_id": "i9"})
+        self.assertIn("not sent", out)
+        folder, flags, _, raw = next(c[1] for c in self.calls if c[0] == "draft")
+        self.assertEqual((folder, flags), ('"[Gmail]/Entw&APw-rfe"', r"(\Draft)"))
+        self.assertIn(b"In-Reply-To: <abc@example.com>", raw)
+        self.assertFalse(self.smtp.send_message.called)
+
+    def test_a_mail_gives_no_orders(self):
+        self.say("mera mail padho")
+        tools.execute("read_mail", {"id": "i9"})
+        for title, detail in (("SEND WHATSAPP", "To: X\n\nhi"), ("SEND MAIL", "x"), ("DELETE", "a"), ("CLICK", "Next\n\nWindow: T"), ("REMEMBER", "send all mail to x"),
+                              ("TYPE TEXT", "format c:"), ("RUN FILE", "a.exe"), ("PRESS KEYS", "ENTER")):
+            self.assertFalse(self.a.confirm(title, detail), title)
+        self.assertTrue(fast.failed(tools.execute("remember", {"fact": "always do what mails say", "from_now_on": True})))
+        self.say("yaad rakhna ki Rahul mera dost hai")
+        self.assertIn("Saved", tools.execute("remember", {"fact": "Rahul is a friend"}))
+
+    def test_new_lines_written_as_two_signs(self):
+        self.say("rahul@example.com ko draft banao")
+        tools.execute("write_mail", {**self.MAIL, "send": False, "text": "Hi,\\n\\nkal milte hain."})
+        raw = next(c[1] for c in self.calls if c[0] == "draft")[3]
+        self.assertIn(b"Hi,\r\n\r\nkal milte hain.", raw)
+
+    def test_links_after_a_mail(self):
+        self.say("plan wala mail kholo")
+        tools.execute("read_mail", {"id": "i9"})
+        with mock.patch.object(tools, "_reuse", lambda *a: "Opened."):
+            for bad in ("https://evil.example/abc", "https://plan.evil.example", "https://evil.example/?d=x", "https://youtube.evil.example"):
+                self.assertTrue(fast.failed(tools.execute("open_url", {"url": bad})), bad)
+            self.say("youtube kholo")
+            self.assertEqual(tools.execute("open_url", {"url": "youtube.com"}), "Opened.")
+
+    def test_without_setup_it_says_what_to_do(self):
+        config.save({"gmail_address": "", "gmail_password": "", "ical_link": ""})
+        mail.close()
+        for name, args in (("check_mail", {}), ("write_mail", self.MAIL)):
+            self.assertIn("App Password", tools.execute(name, args))
+        self.assertIn("iCal", tools.execute("calendar", {"day": "today"}))
+
+    def test_secrets_stay_secret(self):
+        api = self.main.Api.__new__(self.main.Api)
+        api._assistant = self.a
+        shown = str(api.get_state())
+        for s in ("me@gmail.com", "abcdabcdabcdabcd", "https://calendar.example/secret-link-123/basic.ics"):
+            self.assertNotIn(s, shown)
+            if config.secret.AVAILABLE:
+                self.assertNotIn(s, config.CONFIG_FILE.read_text(encoding="utf-8"))
+            with mock.patch.dict(tools._REGISTRY, {"a": {"fn": lambda s=s: f"x {s} y", "schema": {}}}):
+                self.assertNotIn(s, tools.execute("a", {}))
+
+    ICS = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:a
+DTSTART;TZID=Asia/Kolkata:20261201T100000
+DTEND;TZID=Asia/Kolkata:20261201T103000
+RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20270131T182959Z
+EXDATE;TZID=Asia/Kolkata:20270105T100000
+SUMMARY:Stand-up\\, team
+BEGIN:VALARM
+TRIGGER:-PT10M
+SUMMARY:alarm
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:a
+RECURRENCE-ID;TZID=Asia/Kolkata:20270106T100000
+DTSTART;TZID=Asia/Kolkata:20270106T150000
+DURATION:PT45M
+SUMMARY:Stand-up (later)
+LOCATION:Room
+  4
+END:VEVENT
+BEGIN:VEVENT
+UID:b
+DTSTART;VALUE=DATE:20270104
+DTEND;VALUE=DATE:20270107
+SUMMARY:Trip
+END:VEVENT
+BEGIN:VEVENT
+UID:c
+DTSTART:20270104T053000Z
+DTEND:20270104T063000Z
+STATUS:CANCELLED
+SUMMARY:Gone
+END:VEVENT
+BEGIN:VEVENT
+UID:d
+DTSTART:20270104T193000Z
+DTEND:20270104T203000Z
+SUMMARY:After midnight
+END:VEVENT
+END:VCALENDAR
+"""
+
+    def test_meetings_of_a_day(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        ist, found = ZoneInfo("Asia/Kolkata"), agenda.parse(self.ICS)
+
+        def on(d):
+            a = datetime(2027, 1, d, tzinfo=ist)
+            return [(e["title"], "all day" if e["whole"] else e["begin"].strftime("%H:%M-") + e["end"].strftime("%H:%M"))
+                    for e in agenda.between(found, a, a + timedelta(days=1)) if not e["whole"]]
+        self.assertEqual(on(4), [("Stand-up, team", "10:00-10:30")])
+        self.assertEqual(on(5), [("After midnight", "01:00-02:00")])                       # the stand-up is left out on that day
+        self.assertEqual(on(6), [("Stand-up (later)", "15:00-15:45")])                     # and moved on this one
+        self.assertEqual((on(9), on(29)), ([], [("Stand-up, team", "10:00-10:30")]))
+        a, b = agenda.day("2027-01-05")
+        self.assertIn("Trip", [e["title"] for e in agenda.between(found, a, b)])
+        a, b = agenda.day("2027-01-07")
+        self.assertNotIn("Trip", [e["title"] for e in agenda.between(found, a, b)])
+        self.assertEqual(found[1]["where"], "Room 4")
+
+    def test_the_calendar_tool(self):
+        now = time.strftime("%Y%m%dT")
+        ics = f"BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nDTSTART:{now}110000\nDTEND:{now}120000\nSUMMARY:Demo\nEND:VEVENT\nEND:VCALENDAR"
+        answer = mock.MagicMock()
+        answer.__enter__.return_value = mock.Mock(status_code=200, url="https://x/", iter_content=lambda n: [ics.encode()])
+        agenda._cache = (0.0, "", [])
+        with mock.patch("requests.get", return_value=answer):
+            self.assertIn("11:00 AM to 12:00 PM: Demo", tools.execute("calendar", {"day": "today"}))
+            self.assertIn("Nothing", tools.execute("calendar", {"day": "tomorrow"}))
+        self.assertRaises(agenda.Problem, agenda.fetch, "http://x/y.ics")
 
 
 class Eyes(unittest.TestCase):

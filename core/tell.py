@@ -124,6 +124,10 @@ def _say(name: str, a: dict, out: str) -> tuple | None:
     if name == "send_whatsapp":
         x = _name(get("contact"))
         return (f"{x} ko message", "bhej", "bhej diya"), ("Messaging", "sent the message to", "message", x)
+    if name == "write_mail":
+        x = get("to")
+        return ((f"{x} ko mail", "bhej", "bhej diya"), ("Mailing", "sent the mail to", "mail", x)) if a.get("send") else \
+            ((f"{x} ke liye draft", "bana", "bana diya"), ("Drafting a mail to", "saved a draft to", "draft a mail to", x))
     if name == "set_reminder":
         m = get("minutes").removesuffix(".0")
         return (f"{m} minute ka reminder", "laga", "laga diya"), ("Setting", "set", "set", f"a reminder in {m} minutes")
@@ -140,6 +144,7 @@ def _say(name: str, a: dict, out: str) -> tuple | None:
 _LOOKS = {"web_search": ("{query} internet par dhoondh", "Searching the web for {query}"), "get_weather": ("{city} ka mausam dekh", "Checking the weather in {city}"),
           "system_status": ("computer ka haal dekh", "Checking the computer"), "look_at_screen": ("screen dekh", "Looking at the screen"),
           "screen_items": ("screen ke button padh", "Reading the buttons on screen"), "list_files": ("{folder} ki files dekh", "Looking in {folder}"),
+          "check_mail": ("mail dekh", "Checking the mail"), "read_mail": ("mail padh", "Reading the mail"), "calendar": ("calendar dekh", "Checking the calendar"),
           "read_file": ("{path} padh", "Reading {path}"), "wait": ("thoda ruk", "Waiting a moment")}
 
 
@@ -174,7 +179,9 @@ def did(name: str, args: dict, out: str, hi: bool) -> str | None:
     return f"{s[0][0]} {s[0][2]}" if hi else f"{s[1][1]} {s[1][3]}".strip()
 
 
-_WHY = (("not installed", "wo is computer mein install nahi hai", "it is not installed"), ("probably asking to save", "wo save karne ka pooch raha hai", "it is asking to save"),
+_WHY = (("gmail abhi juda", "pehle Settings mein Gmail jodna hoga", "connect Gmail in the Settings first"), ("nobody gave you the address", "mujhe unka email address pata nahi hai", "I do not know that email address"),
+        ("connection beech", "connection beech mein toot gaya, Gmail ke Sent mein dekh lo", "the connection broke, look in Gmail's Sent folder"),
+        ("not installed", "wo is computer mein install nahi hai", "it is not installed"), ("probably asking to save", "wo save karne ka pooch raha hai", "it is asking to save"),
         ("nothing called", "wo chal hi nahi raha", "it is not running"), ("is not open", "wo khula nahi hai", "it is not open"),
         ("password box", "password aapko khud daalna hoga", "you have to enter passwords yourself"), ("another window covers", "uske upar doosri window hai", "another window covers it"),
         ("is visible", "wo screen par dikh nahi raha", "it is not on the screen"), ("did not ask", "aapne iske liye kaha nahi tha", "you did not ask for it"),
