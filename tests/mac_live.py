@@ -269,6 +269,10 @@ def app():
             check("stops speaking by itself", until(lambda: not a.listener.paused, 12))
             subprocess.Popen(["open", "-a", "TextEdit"])
             until(lambda: winutil.process(winutil.foreground()) == "textedit", 15)
+            box, at = winutil.box(a.dock.hwnd), mac.position()
+            js("window._l = 0; { const o = HUD.look; HUD.look = (x, y) => { _l++; o.call(HUD, x, y); }; } 1")
+            pointer.glide(500, 5)                # the menu bar: outside the window
+            check("the eyes follow the cursor outside the window", until(lambda: js("_l") > 0, 4), (box, at))
             a.dock.shrink()
             time.sleep(1.5)
             shot("small")

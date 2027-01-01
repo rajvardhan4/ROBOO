@@ -10,6 +10,7 @@ import ctypes
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -802,3 +803,17 @@ class Panel:
     def show(self, on: bool) -> None:
         on_main(self.window.orderFrontRegardless if on else lambda: self.window.orderOut_(None))
 
+
+
+# Apple's libraries look up each name on first use, and two threads doing that at once can fail
+# (KeyError in objc/_lazyimport.py). So every name used in this file is looked up now, by one thread.
+def _names(code):
+    yield from code.co_names
+    for c in code.co_consts:
+        if hasattr(c, "co_names"):
+            yield from _names(c)
+
+
+for _n in {n for n in _names(sys._getframe().f_code) if re.match(r"k?[A-Z]", n)}:
+    for _lib in (Quartz, AppKit, AX):
+        getattr(_lib, _n, None)
