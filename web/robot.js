@@ -5,7 +5,7 @@ const HUD = (() => {
   const TINT = { IDLE: [110, 150, 255], LISTENING: [40, 215, 170], RECOGNISING: [255, 190, 70], THINKING: [170, 120, 255], PROCESSING: [255, 165, 70], SPEAKING: [60, 170, 255] };
   const at = { x: null, y: null };                       // the cursor, in page pixels
   const P = { yaw: 0, pitch: 0, ex: 0, ey: 0, open: 0, wide: 1, glow: .3, tint: [110, 150, 255], spin: 0, size: .86, talk: 0 };
-  let cv, g, W = 0, H = 0, last = 0, blink = 2.5, happy = 0, before = "IDLE";
+  let cv, g, W = 0, H = 0, last = 0, blink = 2.5, happy = 0, moved = 0, before = "IDLE";
   const rgba = (c, a) => `rgba(${c.map(Math.round).join()},${a})`;
   const near = (v, to, speed, dt) => v + (to - v) * (1 - Math.exp(-speed * dt));
   const clamp = (v, n = 1) => Math.max(-n, Math.min(n, v));
@@ -85,6 +85,8 @@ const HUD = (() => {
   function frame(ms) {
     requestAnimationFrame(frame);
     if (S.paused || document.hidden || !W) { last = ms; return; }
+    // Full speed while something moves; otherwise every second picture is enough.
+    if (ms - moved > 900 && (S.state === "IDLE" || S.state === "LISTENING") && happy <= 0 && ms - last < 30) return;
     const t = ms / 1000, dt = Math.min(.05, (ms - last) / 1000); last = ms;
     const s = S.state, busy = s === "THINKING" || s === "PROCESSING" || s === "RECOGNISING";
     if (s !== before) { if (s !== "SPEAKING" && ["SPEAKING", "PROCESSING"].includes(before) && !busy) happy = 1.1; before = s; }
@@ -120,7 +122,7 @@ const HUD = (() => {
 
   return {
     S,
-    look(x, y) { at.x = x; at.y = y; },
+    look(x, y) { at.x = x; at.y = y; moved = performance.now(); },
     start() {
       cv = document.getElementById("robot"); g = cv.getContext("2d");
       size(); new ResizeObserver(size).observe(cv);
