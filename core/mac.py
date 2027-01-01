@@ -506,7 +506,9 @@ def press(key: str, presses: int = 1) -> None:
 
 def write(text: str) -> None:
     """Key by key, for programs that take no pasted text."""
+    from core.guard import guard
     for c in text:
+        guard.check()
         for down in (True, False):
             ev = Quartz.CGEventCreateKeyboardEvent(None, _CODES.get(c.lower(), 0), down)
             Quartz.CGEventKeyboardSetUnicodeString(ev, len(c.encode("utf-16-le")) // 2, c)
@@ -528,6 +530,10 @@ _held = False
 def position() -> tuple[int, int]:
     p = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
     return round(p.x), round(p.y)
+
+
+def esc_down() -> bool:
+    return bool(Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateHIDSystemState, 53))
 
 
 def moveTo(x: int, y: int, seconds: float = 0) -> None:

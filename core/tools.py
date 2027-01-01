@@ -34,6 +34,7 @@ import psutil
 import requests
 
 from core import config, consent, files, memory, redact, reminders, screen, winutil
+from core.guard import Stopped, guard
 
 IS_WIN, IS_MAC, CONTROL = winutil.IS_WIN, winutil.IS_MAC, winutil.CONTROL
 if IS_MAC:
@@ -88,6 +89,8 @@ def execute(name: str, args: dict) -> str:
     try:
         out = t["fn"](**args)
         out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+    except Stopped:                              # the user took the mouse: the whole job ends (main.py)
+        raise
     except TypeError as e:
         out = f"Bad arguments for {name}: {e}"
     except Exception as e:  # a failing tool is reported to the model, never fatal
@@ -115,12 +118,36 @@ def _n(desc: str) -> dict:
     return {"type": "number", "description": desc}
 
 
-def _gui():
-    """Mouse and keyboard: pyautogui, or its like for the Mac."""
-    if IS_MAC:
-        return mac
-    import pyautogui
-    return pyautogui
+class _Hands:
+    """Mouse and keyboard: pyautogui, or its like for the Mac. Nothing goes out once the user has taken over."""
+
+    def __getattr__(self, name: str):
+        if IS_MAC:
+            real = mac
+        else:
+            import pyautogui as real
+        what = getattr(real, name)
+        if not callable(what):
+            return what
+
+        def act(*a, **k):
+            at = a[:2] if len(a) > 1 and all(isinstance(x, int) for x in a[:2]) else None
+            with guard.own(at, any(x in ("esc", "escape") for x in a)):
+                return what(*a, **k)
+        return act
+
+    def moveTo(self, x, y, seconds=0) -> None:
+        guard.put(x, y)
+
+    def write(self, text: str) -> None:          # long: it looks for the user between the letters by itself
+        mac.write(text)
+
+
+_hands = _Hands()
+
+
+def _gui() -> _Hands:
+    return _hands
 
 
 def _key(k: str) -> None:
@@ -508,18 +535,19 @@ def _go(hwnd, url: str) -> bool:
     if not winutil.focus(hwnd):
         return False
     bare = lambda s: re.sub(r"^https?://(www\.)?|/$", "", s.strip())
-    for _ in range(3):
-        pyautogui.hotkey("ctrl", "l")
-        time.sleep(0.12)
-        if winutil.foreground() != hwnd or not re.search(r"address|search|url", screen.focused()[0], re.I):
-            return False
-        pyautogui.hotkey("ctrl", "a")
-        _paste(url)
-        # The old address can survive, or the user types at the same moment: look before Enter.
-        if bare(screen.focused_text() or "") == bare(url) and winutil.foreground() == hwnd:
-            pyautogui.press("enter")
-            return True
-    pyautogui.press("esc", presses=2)
+    with guard.hands():
+        for _ in range(3):
+            pyautogui.hotkey("ctrl", "l")
+            guard.sleep(0.12)
+            if winutil.foreground() != hwnd or not re.search(r"address|search|url", screen.focused()[0], re.I):
+                return False
+            pyautogui.hotkey("ctrl", "a")
+            _paste(url)
+            # The old address can survive, or the user types at the same moment: look before Enter.
+            if bare(screen.focused_text() or "") == bare(url) and winutil.foreground() == hwnd:
+                pyautogui.press("enter")
+                return True
+        pyautogui.press("esc", presses=2)
     return False
 
 
@@ -553,6 +581,8 @@ def _reuse(url: str, browser: str, tab: str) -> str | None:
                 return f"Opened {url}: it was already open, and its tab is now in front."
             if _go(hwnd, url):
                 return f"Opened {url} in the tab that was already open."
+        except Stopped:
+            raise
         except Exception as e:                   # a browser that does not tell: a new tab always works
             print(f"[tabs] {type(e).__name__}: {str(e)[:80]}", flush=True)
     return None
@@ -877,21 +907,27 @@ def _paste(text: str) -> bool | None:
     import pyperclip
     before = pyperclip.paste()
     was = screen.focused_text() if CONTROL else None
+    guard.check()
     pyperclip.copy(text)                      # clipboard paste handles every language
-    pyautogui.hotkey("ctrl", "v")
-    came, end = None, time.time() + 2         # the app reads the clipboard a little later, a busy one much later
-    time.sleep(0.05 if was is not None else 0.35)
-    while was is not None and not came and time.time() < end:
-        now = screen.focused_text()
-        if now is None:
-            time.sleep(0.3)
-            came = None
-            break
-        came = now != was or (bool(was) and text in was)     # the same text again, over a selected one
-        came or time.sleep(0.04)
-    if came:
-        time.sleep(0.05)
-    pyperclip.copy(before)
+    try:
+        pyautogui.hotkey("ctrl", "v")
+        came, end = None, time.time() + 2     # the app reads the clipboard a little later, a busy one much later
+        time.sleep(0.05 if was is not None else 0.35)
+        while was is not None and not came and time.time() < end:
+            now = screen.focused_text()
+            if now is None:
+                time.sleep(0.3)
+                came = None
+                break
+            came = now != was or (bool(was) and text in was)     # the same text again, over a selected one
+            came or guard.sleep(0.04)
+        if came:
+            time.sleep(0.05)
+    except Stopped:
+        time.sleep(.3)                        # what was pasted is pasted: the app must not get the old clipboard
+        raise
+    finally:
+        pyperclip.copy(before)
     return came
 
 
@@ -911,10 +947,10 @@ def type_text(text: str) -> str:
         return problem
     if CONTROL and screen.focused()[1]:
         return "Could not type: this is a password box. Only the user may fill it in."
-    if IS_MAC and winutil.process(winutil.foreground()) == "calculator":
-        mac.write(text)                          # it takes keys, not pasted sums
-    else:
-        if _paste(text) is False:                # the box tells what is in it, and it is not this
+    with guard.hands():
+        if IS_MAC and winutil.process(winutil.foreground()) == "calculator":
+            _gui().write(text)                   # it takes keys, not pasted sums
+        elif _paste(text) is False:              # the box tells what is in it, and it is not this
             return "Typed, but the text cannot be seen in the box: look at the screen before you go on or type it again."
     return "Typed."
 
@@ -942,7 +978,8 @@ def press_keys(keys: str) -> str:
     problem = _aim("PRESS KEYS", " + ".join(parts), combo not in _SAFE_KEYS and not searching)
     if problem:
         return problem
-    pyautogui.hotkey(*parts)
+    with guard.hands():
+        pyautogui.hotkey(*parts)
     return f"Pressed {keys}."
 
 
@@ -1068,10 +1105,11 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
     before = (winutil.foreground(), title, {i.name for i in known}) if found else _view(hwnd)
     if not winutil.is_at(hwnd, *it.middle):
         return f"Could not click '{it.name}': another window covers it."
-    if ctx.pointer:
-        ctx.pointer.glide(*it.middle)
-    pyautogui.click(*it.middle, clicks=2 if kind == "double" else 1, interval=0.06,
-                    button="right" if kind == "right" else "left")
+    with guard.hands():
+        if ctx.pointer:
+            ctx.pointer.glide(*it.middle)
+        pyautogui.click(*it.middle, clicks=2 if kind == "double" else 1, interval=0.06,
+                        button="right" if kind == "right" else "left")
     if it.role == "text box" and kind == "single" and it.name != "text box":
         for _ in range(8):
             time.sleep(.05)
@@ -1079,6 +1117,18 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
                 return f"Clicked text box '{it.name}' in {title}. The cursor is in it now."
     more = f" ({len(found)} matches; nth picks another)" if len(found) > 1 else ""
     return f"Clicked {it.role} '{it.name}' in {title}.{more} {_outcome(hwnd, before)}"
+
+
+def _let_go(call_off: bool) -> None:
+    """The user took the mouse in the middle of a drag. Esc first, or the file would land where the cursor happens to be."""
+    if IS_MAC:
+        hands = mac
+    else:
+        import pyautogui as hands
+    if call_off:
+        hands.press("esc")
+        time.sleep(.03)
+    hands.mouseUp()
 
 
 def _drop_at(to: str, start: screen.Item, hwnd) -> tuple[int, int, str] | None:
@@ -1142,14 +1192,17 @@ def drag(what: str, to: str) -> str:
     if not winutil.is_at(hwnd, x0, y0):
         return f"Could not drag '{it.name}': another window covers it."
     move = ctx.pointer.glide if ctx.pointer else lambda x, y, seconds=.25: pyautogui.moveTo(x, y, seconds)
-    move(x0, y0)
-    pyautogui.mouseDown()
-    try:
-        time.sleep(0.06)
-        move(x0 + (6 if x > x0 else -6 if x < x0 else 0), y0 + (6 if y > y0 else -6 if y < y0 else 0), .05)
-        move(x, y, min(.6, .25 + (abs(x - x0) + abs(y - y0)) / 4000))
-        time.sleep(0.09)                         # the place it is dropped on has to notice
-    finally:
+    with guard.hands():
+        move(x0, y0)
+        pyautogui.mouseDown()
+        try:
+            guard.sleep(0.06)
+            move(x0 + (6 if x > x0 else -6 if x < x0 else 0), y0 + (6 if y > y0 else -6 if y < y0 else 0), .05)
+            move(x, y, min(.6, .25 + (abs(x - x0) + abs(y - y0)) / 4000))
+            guard.sleep(0.09)                    # the place it is dropped on has to notice
+        except Stopped:
+            _let_go(it.role != "slider")
+            raise
         pyautogui.mouseUp()
     if it.role == "slider":
         want = int(re.sub(r"\D", "", to) or 0) / 100 if percent else None
@@ -1170,18 +1223,19 @@ def scroll(direction: str, pages: float = 1) -> str:
     hwnd = winutil.target()
     if _settle() or not hwnd or not winutil.focus(hwnd):
         return "Could not find a window to scroll."
-    if direction in ("top", "bottom") and not IS_MAC:       # there the keys only move the cursor in a text box
-        pyautogui.hotkey("ctrl", "home" if direction == "top" else "end")
-    else:
-        l, t, r, b = winutil.box(hwnd)
-        ctx.clear((l + r) // 2, (t + b) // 2)
-        if ctx.pointer:
-            ctx.pointer.glide((l + r) // 2, (t + b) // 2)
+    with guard.hands():
+        if direction in ("top", "bottom") and not IS_MAC:       # there the keys only move the cursor in a text box
+            pyautogui.hotkey("ctrl", "home" if direction == "top" else "end")
         else:
-            pyautogui.moveTo((l + r) // 2, (t + b) // 2)
-        far = direction in ("top", "bottom")
-        for _ in range(3 if far else max(1, min(10, round(float(pages))))):
-            pyautogui.scroll((-1 if direction in ("down", "bottom") else 1) * (60000 if far else 600))
+            l, t, r, b = winutil.box(hwnd)
+            ctx.clear((l + r) // 2, (t + b) // 2)
+            if ctx.pointer:
+                ctx.pointer.glide((l + r) // 2, (t + b) // 2)
+            else:
+                pyautogui.moveTo((l + r) // 2, (t + b) // 2)
+            far = direction in ("top", "bottom")
+            for _ in range(3 if far else max(1, min(10, round(float(pages))))):
+                pyautogui.scroll((-1 if direction in ("down", "bottom") else 1) * (60000 if far else 600))
     return f"Scrolled {direction}."
 
 
@@ -1490,21 +1544,22 @@ def send_whatsapp(contact: str, message: str) -> str:
     time.sleep(0.7 if running else 3.0)          # freshly started it still has to load the chats
     if not in_front():
         return "WhatsApp did not come to the front - the message was not sent (failed)."
-    pyautogui.hotkey("ctrl", "f")
-    time.sleep(0.6)
-    _paste(contact)
-    time.sleep(1.2)
-    pyautogui.press("down")
-    pyautogui.press("enter")
-    time.sleep(1.0)
-    if not in_front():
-        return "WhatsApp lost focus - the message was not sent (failed)."
-    # Its message box is called "Type a message to <name>": the last look before sending.
-    box_ = re.search(r"\bto (.+)", screen.focused()[0]) if CONTROL else None
-    if box_ and contact.lower().split()[0] not in box_.group(1).lower():
-        return f"Nothing was sent (failed): the chat that opened is {box_.group(1)}, not {contact}."
-    _paste(message)
-    pyautogui.press("enter")
+    with guard.hands():
+        pyautogui.hotkey("ctrl", "f")
+        guard.sleep(0.6)
+        _paste(contact)
+        guard.sleep(1.2)
+        pyautogui.press("down")
+        pyautogui.press("enter")
+        guard.sleep(1.0)
+        if not in_front():
+            return "WhatsApp lost focus - the message was not sent (failed)."
+        # Its message box is called "Type a message to <name>": the last look before sending.
+        box_ = re.search(r"\bto (.+)", screen.focused()[0]) if CONTROL else None
+        if box_ and contact.lower().split()[0] not in box_.group(1).lower():
+            return f"Nothing was sent (failed): the chat that opened is {box_.group(1)}, not {contact}."
+        _paste(message)
+        pyautogui.press("enter")
     return (f"Typed the message into the first WhatsApp chat matching '{contact}'. ROBOO cannot see "
             "whether it was delivered or that it was the right chat - tell the user to check.")
 

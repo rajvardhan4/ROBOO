@@ -17,9 +17,28 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import consent, dock, eleven, eyes, fast, hindi, history, providers, redact, reminders, screen, tell, tools, winutil  # noqa: E402
+from core import consent, dock, eleven, eyes, fast, guard, hindi, history, pointer, providers, redact, reminders, screen, tell, tools, winutil  # noqa: E402
 
 GUI = "core.mac" if winutil.IS_MAC else "pyautogui"      # where clicks and keys go out
+
+
+class Mouse:
+    """Stands in for the real mouse and the Esc key, so the tests neither move them nor notice yours."""
+
+    def __init__(self):
+        self.at, self.trail, self.esc = (500, 500), [], False
+
+    def __call__(self):
+        return self.at, self.put
+
+    def put(self, x, y):
+        self.at = (x, y)
+        self.trail.append((x, y))
+
+
+MOUSE = Mouse()
+guard.mouse = pointer.mouse = MOUSE
+guard._esc = lambda: MOUSE.esc
 CFG = {"nickname": "Nova", "language": "hi-IN"}
 KEY = "sk-test-1234567890abcdef"
 
@@ -397,17 +416,20 @@ class Dragging(unittest.TestCase):
         with mock.patch.multiple(tools, _settle=lambda *a: None, _items=lambda h: self.THINGS, _seen=lambda *a: None), \
                 mock.patch.object(winutil, "target", lambda: 1), mock.patch.multiple(winutil, focus=lambda h: True, title=lambda h: "T", is_at=lambda *a: True), \
                 mock.patch.object(screen, "items", lambda h: self.THINGS), mock.patch.object(tools.ctx, "confirm", mock.Mock(return_value=ok)) as asked, \
-                mock.patch.multiple(GUI, moveTo=mock.DEFAULT, mouseDown=mock.DEFAULT, mouseUp=mock.DEFAULT) as m:
+                mock.patch.multiple(GUI, mouseDown=mock.DEFAULT, mouseUp=mock.DEFAULT, press=mock.DEFAULT) as m:
+            MOUSE.trail = []
             return tools.drag(what, to), m, asked
 
     def test_a_slider_is_taken_at_its_knob(self):
         out, m, asked = self._drag("seek", "75%")
-        self.assertEqual([c.args[:2] for c in (m["moveTo"].call_args_list[0], m["moveTo"].call_args_list[-1])], [(150, 55), (250, 55)])
+        self.assertEqual([MOUSE.trail[0], MOUSE.trail[-1]], [(150, 55), (250, 55)])
         self.assertTrue(m["mouseUp"].called and not asked.called, out)
 
     def test_things_go_where_they_are_told_to(self):
-        self.assertEqual(self._drag("a.txt", "Bills")[1]["moveTo"].call_args.args[:2], (230, 110))
-        self.assertEqual(self._drag("a.txt", "right 300")[1]["moveTo"].call_args.args[:2], (330, 110))
+        self.assertTrue(self._drag("a.txt", "Bills")[1]["mouseUp"].called)
+        self.assertEqual(MOUSE.at, (230, 110))
+        self._drag("a.txt", "right 300")
+        self.assertEqual(MOUSE.at, (330, 110))
         self.assertIn("not found", self._drag("a.txt", "Nowhere")[0])
 
     def test_the_bin_takes_a_yes(self):
@@ -416,6 +438,124 @@ class Dragging(unittest.TestCase):
         self.assertFalse(m["mouseDown"].called)
         self.assertTrue(consent.deletes("DRAG", "a.txt -> Recycle Bin\n\nWindow: T"))
         self.assertFalse(consent.deletes("DRAG", "a.txt -> Bills\n\nWindow: T"))
+
+
+class TakingOver(unittest.TestCase):
+    """The user moves the mouse or presses Esc twice while ROBOO works on the screen."""
+
+    def setUp(self):
+        guard.guard.rest()
+        time.sleep(.03)
+        MOUSE.at, MOUSE.esc, MOUSE.trail = (500, 500), False, []
+        self.addCleanup(guard.guard.rest)
+
+    def _while(self, work, user):
+        """Runs `user` a moment after `work` has begun. -> why it was stopped, or None"""
+        t = threading.Timer(.06, user)
+        t.start()
+        try:
+            with guard.guard.hands():
+                work()
+        except guard.Stopped as e:
+            return str(e)
+        finally:
+            t.join()
+
+    @staticmethod
+    def _push(dx, steps=6):
+        for _ in range(steps):
+            MOUSE.at = (MOUSE.at[0] + dx // steps, MOUSE.at[1])
+            time.sleep(.012)
+
+    @staticmethod
+    def _esc(times, gap=.08):
+        for _ in range(times):
+            MOUSE.esc = True
+            time.sleep(.04)
+            MOUSE.esc = False
+            time.sleep(gap)
+
+    def test_a_push_stops_it_and_a_nudge_does_not(self):
+        wait = lambda: guard.guard.sleep(.35)
+        began = time.time()
+        self.assertEqual(self._while(wait, lambda: self._push(60)), "mouse")
+        self.assertLess(time.time() - began, .3)
+        self.setUp()
+        self.assertIsNone(self._while(wait, lambda: self._push(18)))
+
+    def test_its_own_way_is_not_the_user(self):
+        def work():
+            for x, y in ((900, 300), (20, 700), (1500, 90)):
+                pointer.glide(x, y)
+        self.assertIsNone(self._while(work, lambda: None))
+        self.assertEqual(MOUSE.at, (1500, 90))
+
+    def test_a_push_on_its_way(self):
+        def work():
+            for x in (1500, 20, 1500, 20):
+                pointer.glide(x, 300, .3)
+        self.assertEqual(self._while(work, lambda: self._push(300, 20)), "mouse")
+        self.assertNotEqual(MOUSE.at, (20, 300))
+
+    def test_esc_twice_but_not_once_and_not_its_own(self):
+        wait = lambda: guard.guard.sleep(.5)
+        self.assertEqual(self._while(wait, lambda: self._esc(2)), "esc")
+        self.setUp()
+        self.assertIsNone(self._while(wait, lambda: self._esc(1)))
+        self.setUp()
+
+        def own():
+            with mock.patch(f"{GUI}.press", lambda *a, **k: self._esc(2)):
+                tools._gui().press("esc", presses=2)
+            guard.guard.sleep(.3)
+        self.assertIsNone(self._while(own, lambda: None))
+
+    def test_the_user_is_noticed_during_its_own_pauses(self):
+        def work():
+            with mock.patch(f"{GUI}.mouseDown", lambda: time.sleep(.3)):
+                tools._gui().mouseDown()
+        self.assertEqual(self._while(work, lambda: self._esc(2)), "esc")
+
+    def test_nothing_is_stopped_when_it_does_not_work_on_the_screen(self):
+        self._push(400)
+        self._esc(2)
+        with guard.guard.hands():                 # what the mouse did before a job does not count
+            guard.guard.sleep(.05)
+        self._push(400)                          # between two steps, a while ago
+        time.sleep(1.1)
+        with guard.guard.hands():
+            guard.guard.sleep(.05)
+        self._push(400)                          # ... and right now
+        with self.assertRaises(guard.Stopped):
+            with guard.guard.hands():
+                pass
+
+    def test_a_drag_lets_go(self):
+        d = Dragging()
+        seen = {}
+
+        def go():
+            with mock.patch.object(tools.ctx, "pointer", pointer), mock.patch(f"{GUI}.mouseUp") as up, mock.patch(f"{GUI}.press") as press:
+                with mock.patch.multiple(tools, _settle=lambda *a: None, _items=lambda h: d.THINGS, _seen=lambda *a: None), \
+                        mock.patch.object(winutil, "target", lambda: 1), mock.patch(f"{GUI}.mouseDown", lambda: threading.Timer(.05, self._push, (200,)).start()), \
+                        mock.patch.multiple(winutil, focus=lambda h: True, title=lambda h: "T", is_at=lambda *a: True), \
+                        mock.patch.object(screen, "items", lambda h: d.THINGS), mock.patch.object(tools.ctx, "confirm", lambda *a: True):
+                    try:
+                        seen["out"] = tools.execute("drag", {"what": "a.txt", "to": "Bills"})
+                    except guard.Stopped as e:
+                        seen["why"] = str(e)
+                seen["up"], seen["esc"] = up.call_count, press.call_args
+        go()
+        self.assertEqual((seen.get("why"), seen["up"]), ("mouse", 1), seen)
+        self.assertEqual(seen["esc"].args, ("esc",))         # the file must not land wherever the cursor is
+
+    def test_the_clipboard_comes_back(self):
+        import pyperclip
+        box = {"v": "mine"}
+        with mock.patch.multiple(pyperclip, copy=lambda t: box.update(v=t), paste=lambda: box["v"]), mock.patch(f"{GUI}.hotkey"), \
+                mock.patch.object(screen, "focused_text", lambda: ""):
+            self.assertEqual(self._while(lambda: tools._paste("a long text"), lambda: self._push(90)), "mouse")
+        self.assertEqual(box["v"], "mine")
 
 
 class Hearing(unittest.TestCase):

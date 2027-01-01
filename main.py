@@ -64,6 +64,7 @@ import webview
 from core import (config, consent, dock, eleven, eyes, fast, hindi, history, memory, pointer, providers, reminders, tell, tools,
                   voice, winutil)
 from core.config import RES_DIR
+from core.guard import Stopped, guard
 
 if winutil.IS_MAC:
     from core import mac
@@ -270,6 +271,7 @@ class Turn:
         self.begun = False                     # something was said or done: too late to take it back
         self.merged = False                    # the user went on talking: it is part of the next turn
         self.cut = False                       # the user talked over the answer
+        self.taken = ""                        # the user took over: "mouse" or "esc"
         self.unopened = 0.0                    # when something failed to open
         self.fresh = False                     # first words of a new conversation
         self.held: str | None = ""             # start of a reply: it may turn out to be SKIP or DONE
@@ -1000,6 +1002,7 @@ class Assistant:
                              name="turn").start()
             turn.done.wait()
             self.busy = False
+            guard.rest()
             self._leaving or history.end(turn.id)
             if turn.merged:                      # goes on as part of the next one
                 self._forget(turn)
@@ -1022,6 +1025,12 @@ class Assistant:
                 self.emit("speak_stop", {"id": speech.id})
                 if turn.cut:                     # the page stays silent, the user is talking
                     self.emit("chat", {"role": "assistant", "text": speech.shown.strip() + " ..."})
+                    continue
+                if turn.taken:
+                    history.add(turn.text, self._taken_over(turn))
+                    self.say(self._taken_over(turn))
+                    if not self.cfg.get("voice_enabled", True):
+                        self.speech_over()
                     continue
                 self.emit("chat", {"role": "assistant", "text": "Rok diya."})
                 self.speech_over()
@@ -1047,6 +1056,12 @@ class Assistant:
                 self.state("SPEAKING")           # the page reports back when it is done
             else:
                 self.speech_over()
+
+    def _taken_over(self, turn: Turn) -> str:
+        if not (self.hinglish or fast._hinglish(self.cfg)):
+            return "You moved the mouse, so I stopped." if turn.taken == "mouse" else "You pressed Esc, so I stopped."
+        gone = "gayi" if voice.is_female(self.cfg.get("voice", "")) else "gaya"
+        return f"Aapne {'mouse hilaya' if turn.taken == 'mouse' else 'Esc dabaya'}, ruk {gone}."
 
     def _forget(self, turn: Turn) -> None:
         """The conversation goes back to before this turn."""
@@ -1129,7 +1144,13 @@ class Assistant:
         else:
             if name not in fast.READ_ONLY and self.cfg.get("voice_enabled", True):
                 voice.prepare(self._report(turn, more=[(name, args, "ok")]), self.cfg.get("voice", "en-IN-PrabhatNeural"), True if hi else False)
-            out = tools.execute(name, args)
+            try:
+                out = tools.execute(name, args)
+            except Stopped as e:
+                turn.taken = str(e)
+                self.emit("task", {"id": tid, "name": name, "status": "warn", "say": self._taken_over(turn), "detail": "stopped"})
+                self.stop()
+                raise Cancelled
         if fast.failed(out) and (name in ("open_app", "open_url", "open_path") or out.startswith("Not done: what should")):
             turn.unopened = time.time()          # the next steps of the same answer come at once
         history.step(turn.id, f"{name}({brief})", "failed" if fast.failed(out) else "done")

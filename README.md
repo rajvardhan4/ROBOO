@@ -60,6 +60,8 @@ macOS 14 or newer, Apple Silicon or Intel. Download it from the [releases](https
   the bar at the bottom shows which one
 - **Enter**: send a typed command
 - **Esc** or the red **STOP** button: stop speaking, thinking or working
+- **Move the mouse** (about 40 pixels) or press **Esc twice** in any window while ROBOO clicks, drags, scrolls or types: it lets go at
+  once and says "Aapne mouse hilaya, ruk gaya." While it answers or searches, the mouse stops nothing
 - **Talk over it** and it stops at once and listens
 - Fast with every AI: clear commands, also several at once ("youtube kholo aur arijit ke gaane chalao"), run without
   the AI, other jobs need one request; with Gemini it asks the model that answers fastest at the moment
@@ -146,6 +148,7 @@ core/config.py       settings (config/settings.json); core/secret.py encrypts th
 core/screen.py       finds buttons and links by name (Windows UI Automation)
 core/pill.py         the small window (core/orb.py: the sphere);  core/dock.py  where it sits
 core/pointer.py      moves the mouse smoothly;  core/eyes.py  keeps reading the screen
+core/guard.py        stops screen work when the user moves the mouse
 core/redact.py       hides codes, passwords, cards and keys from the AI
 core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
