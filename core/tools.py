@@ -50,6 +50,7 @@ class ToolContext:
     vision: Callable[[str, str], str] | None = None
     clear: Callable[[int, int], None] = staticmethod(lambda *_: None)   # move the pill off a point
     arrange: Callable[[str], str] = staticmethod(lambda *_: "Not available.")
+    opened = 0.0          # when a page or an app was opened last: it may still be loading
     eyes = None           # core/eyes.py: what is on the screen, already read
     pointer = None        # core/pointer.py: moves the mouse where the user can see it
     quit: Callable[[], str] = staticmethod(lambda: "Not available.")
@@ -132,6 +133,7 @@ class _Hands:
             real = mac
         else:
             import pyautogui as real
+            real.FAILSAFE = False
         what = getattr(real, name)
         if not callable(what):
             return what
@@ -167,6 +169,7 @@ _launch: dict | None = None
 
 
 def _launched(process: str = "") -> None:
+    ctx.opened = time.time()
     """Call just before starting something. `process`: its process name, if known."""
     global _launch
     if CONTROL:
@@ -228,6 +231,7 @@ def warm_up() -> None:
         return
     import pyautogui  # noqa: F401
     pyautogui.PAUSE = 0.03
+    pyautogui.FAILSAFE = False                   # else a cursor in a corner of the screen blocks every click; moving the mouse stops ROBOO anyway
     if IS_WIN:
         screen._uia()                            # builds its Windows interface: seconds in the .exe
         _find_start_app("warm up")
@@ -586,6 +590,7 @@ def _reuse(url: str, browser: str, tab: str) -> str | None:
             if word and p.path in ("", "/") and not p.query:
                 return f"Opened {url}: it was already open, and its tab is now in front."
             if _go(hwnd, url):
+                ctx.opened = time.time()
                 return f"Opened {url} in the tab that was already open."
         except Stopped:
             raise
@@ -955,20 +960,75 @@ def _refused(title: str, detail: str, result: str) -> str:
     return f"Not done, the user did not ask for this: {result}"
 
 
-@tool("type_text", "Type text into the window the user is working in.",
-      {"text": _s("Text to type")}, ["text"])
-def type_text(text: str) -> str:
-    problem = _aim("TYPE TEXT", text, False)
+def _box(into: str, hwnd) -> screen.Item | str:
+    """The text box that is called `into`, or what is wrong."""
+    end = max(ctx.opened + 5, time.time() + .1)
+    while True:
+        boxes = [i for i in _items(hwnd) if i.role in ("text box", "dropdown")]
+        page = [i for i in boxes if not re.search(r"address and search|search bar|address bar|or enter address|omnibox", i.name, re.I)]
+        found = screen.find(into, page) or screen.find(re.sub(r"\b(box|field|wala|wale|your|the|my)\b", " ", into, flags=re.I).strip(), page)
+        if found:
+            return found[0]
+        if time.time() > end:
+            break
+        guard.sleep(.2)
+    if len(page) == 1:
+        return page[0]
+    return (f"Target not found: no text box is called '{into}'. The boxes here: {' | '.join(redact.hide(i.name)[:50] for i in page[:20]) or 'none with a name'}. "
+            "Use one of these names, or scroll.")
+
+
+def _into(into: str) -> str | None:
+    """Put the cursor in that box and select what is in it. Returns the problem, if any."""
+    hwnd = winutil.target()
+    it = _box(into, hwnd)
+    if isinstance(it, str):
+        return it
+    ctx.clear(*it.middle)
+    if not winutil.is_at(hwnd, *it.middle):
+        return f"Could not type: another window covers the box '{it.name}'."
+    for _ in range(2):
+        with guard.hands():
+            if ctx.pointer:
+                ctx.pointer.glide(*it.middle)
+            _gui().click(*it.middle)
+            for _ in range(12):
+                if screen.in_box(it):
+                    if screen.focused_text():    # it replaces what was there
+                        _gui().hotkey("ctrl", "a")
+                    return None
+                guard.sleep(.04)
+    return f"Could not type: the box '{it.name}' did not take the cursor, so nothing was typed."
+
+
+@tool("type_text", "Type text. With `into` it goes into the box of that name: it is clicked, filled and checked in this one call, so do "
+      "not click it first. A form is one call per box, all in the same response.",
+      {"text": _s("Text to type"),
+       "into": _s("Name of the text box, e.g. 'Email' or 'Search'. Leave out to type where the cursor is"),
+       "enter": {"type": "boolean", "description": "Press Enter afterwards, e.g. to search"}}, ["text"])
+def type_text(text: str, into: str = "", enter: bool = False) -> str:
+    if not text:
+        return "Bad arguments for type_text: no text. Leave boxes alone for which the user gave nothing."
+    out = _type(text, into.strip())
+    if not enter or not out.startswith("Typed") or "cannot be seen" in out:
+        return out
+    return f"{out} {press_keys('enter')}"
+
+
+def _type(text: str, into: str) -> str:
+    problem = _aim("TYPE TEXT", text, False) or (_into(into) if into and CONTROL else None)
     if problem:
         return problem
     if CONTROL and screen.focused()[1]:
         return "Could not type: this is a password box. Only the user may fill it in."
+    if CONTROL and not into and winutil.process(winutil.foreground()) in _BROWSERS.values() and screen.no_box():
+        return "Could not type: the cursor is in no text box of this page. Call type_text again with `into`, the name of the box."
     with guard.hands():
         if IS_MAC and winutil.process(winutil.foreground()) == "calculator":
             _gui().write(text)                   # it takes keys, not pasted sums
         elif _paste(text) is False:              # the box tells what is in it, and it is not this
             return "Typed, but the text cannot be seen in the box: look at the screen before you go on or type it again."
-    return "Typed."
+    return f"Typed it in '{into}'." if into else "Typed."
 
 
 @tool("press_keys", "Press a key or shortcut, e.g. 'enter', 'ctrl+c', 'alt+tab', 'win+d'. "
@@ -1108,6 +1168,11 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
         return "Could not bring a window to the front, so nothing was clicked."
     known = _items(hwnd)
     found = screen.find(target, known)
+    while not found and time.time() - ctx.opened < 5:        # the page was opened just now and is still loading
+        guard.sleep(.2)
+        hwnd = winutil.target() or hwnd
+        known = _items(hwnd)
+        found = screen.find(target, known)
     it = found[min(len(found), max(1, int(nth))) - 1] if found else _seen(hwnd, target)
     if not it:
         return f"Target not found: nothing like '{target}' is visible. Try screen_items or scroll."

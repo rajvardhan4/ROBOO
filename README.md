@@ -25,8 +25,8 @@ On Windows you can also double-click `run.bat`. On first launch the setup screen
 | Voice / Language | Voice for replies, and the language your speech is recognised in |
 | ElevenLabs (optional) | Your own ElevenLabs API key gives ROBOO four human voices: a Hindi man and woman, an English man and woman. Each can be swapped for any voice of your account, a voice ID, or a recording of your own voice (paid ElevenLabs plans only). Without a key the free voices speak |
 
-Change any of these later from **Settings** in the header, which also has a light and a dark look, "always listening",
-and "speak replies".
+Change any of these later from **Settings** in the header. It is sorted by subject: You and me, AI, Voice, Listening, Look and
+speed, Small window, Mail and calendar.
 
 ## On a Mac
 
@@ -65,13 +65,17 @@ macOS 14 or newer, Apple Silicon or Intel. Download it from the [releases](https
 - **Talk over it** and it stops at once and listens
 - Fast with every AI: clear commands, also several at once ("youtube kholo aur arijit ke gaane chalao"), run without
   the AI, other jobs need one request; with Gemini it asks the model that answers fastest at the moment
+- Things you can see are pressed without asking the AI: "temple run 2 khelo" clicks the game and its Play button, "is link par jao"
+  takes the link the mouse points at, "pehla video chalao" the first video on YouTube
+- Forms: "name mein Raj likho aur email mein ..." fills each box and checks that the text arrived
+- English and Hindi recognition listen together, so names and Hindi words in one sentence are both understood (both are Google's service)
 - When a job is finished it says in one sentence what was really done, or what did not work; ask "ho gaya kya?" to hear it again
 - Settings → **Always listening** keeps the mic open; say its name to begin ("Nova, chrome kholo"),
   then go on without it
 
 ## The small window
 While ROBOO works it shrinks to a glass sphere with a silk wave in it and voice bars beneath, which stays above every
-other window and never takes the keyboard. A card beside it lists every step while it works, each with a tick or a cross. When it is finished it says what it did (with the voice
+other window and never takes the keyboard. It only speaks; Settings → Small window → **Write each step beside the small window** adds a card that lists every step with a tick or a cross. When it is finished it says what it did (with the voice
 switched off, answers are written under the bars). Red glass means the microphone is muted in Windows. Move it with the
 mouse or say "top left mein jao", "center mein aao", "bade ho jao", "chhote ho jao". It steps aside by itself when it has to
 click something underneath.
@@ -79,7 +83,7 @@ click something underneath.
 ROBOO moves the mouse smoothly, so you can see where it goes. While you talk to it or it works, it keeps watching the screen on your PC, so it
 knows what is there before you finish the sentence. A picture goes to the AI only when it is needed.
 
-When ROBOO opens it greets you by name, asks what to do and listens at once, without its name. The chat starts empty, but it
+The first time it opens on a day, ROBOO says good morning, good afternoon or good evening and asks what to do today; later that day it only says welcome. It listens at once, without its name. The chat starts empty, but it
 still knows what you talked about before; if it was closed in the middle of a job, it offers to finish it.
 
 "Khud ko band karo" or "band ho jao" closes ROBOO ("band karo" alone only stops what it is doing).

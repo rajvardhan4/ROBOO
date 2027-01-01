@@ -12,6 +12,7 @@ import time
 from typing import Callable
 
 from core import redact, screen, winutil
+from core.guard import guard
 
 if winutil.IS_MAC:
     from core import mac
@@ -39,6 +40,9 @@ class Eyes:
                     with self._lock:
                         self._shot = self._small = self._scan = None         # nothing is kept
                     time.sleep(.15)
+                    continue
+                if guard.working:                # the cursor is moving: nothing may hold it up
+                    time.sleep(.02)
                     continue
                 try:
                     self._look(sct)
@@ -95,7 +99,7 @@ class Eyes:
             shot, at = self._shot, self._shot_at
         return Image.frombytes("RGB", shot.size, shot.rgb) if shot and time.time() - at < .5 else None
 
-    def words(self, names: bool) -> str:
+    def words(self, names: bool, about: str = "") -> str:
         """The screen in one line for the AI: what is in front, what else is open and, with
         `names`, what can be pressed there."""
         hwnd = winutil.target() if winutil.CONTROL else None
@@ -109,7 +113,10 @@ class Eyes:
         out = f'in front: {front} "{"a private window" if private else tidy(title, 90)}"; also open: {", ".join(others) or "nothing"}'
         if names and not private:
             try:
-                found = list(dict.fromkeys(f"{i.role} {tidy(i.name, 48)}" for i in self.items(hwnd)))[:60]
+                # What the request mentions comes first: a long page has more than fits.
+                said = set(re.findall(r"\w{3,}", about.lower()))
+                every = sorted(self.items(hwnd), key=lambda i: not said & set(re.findall(r"\w{3,}", i.name.lower())))
+                found = list(dict.fromkeys(f"{i.role} {tidy(i.name, 48)}" for i in every))[:60]
             except Exception:                    # the window is just closing
                 found = []
             if found:

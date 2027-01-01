@@ -10,11 +10,12 @@ over(), parts() - whether everything asked for is done, so that the AI need not 
 """
 from __future__ import annotations
 
+import difflib
 import re
 import time
 
-from core import tools
-from core.hindi import romanise
+from core import screen, tools
+from core.hindi import _sound, romanise
 
 # Tools that only look things up - repeating them changes nothing on the PC.
 READ_ONLY = {"web_search", "get_weather", "system_status", "list_files", "read_file",
@@ -62,7 +63,8 @@ def _hinglish(cfg: dict) -> bool:
 
 _ABOUT_SCREEN = re.compile(r"\b(screen|page|yahan|yahaan|ye|yeh|is|isme|ismein|usme|usmein|wala|wali|wale|button|link|tab|icon|box|menu|slider|"
                            r"click|dabao|daba|press|tap|select|chuno|chun|pehla|pehli|dusra|dusri|teesra|agla|last|scroll|neeche|upar|"
-                           r"bhar|bharo|fill|khinch\w*|kheench\w*|drag|slide|sarkao|login|search|sheet|video|file|like|subscribe|"
+                           r"bhar|bharo|fill|khel\\w*|game|jao|jaana|chalu|start|play|khol\\w*|open|chala\\w*|likh\\w*|type|karo|form|name|email|"
+                           r"khinch\w*|kheench\w*|drag|slide|sarkao|login|search|sheet|video|file|like|subscribe|"
                            r"this|that|here|first|second)\b")
 
 
@@ -189,6 +191,11 @@ def to_keep(text: str) -> bool:
     return bool(_KEEP.search(t)) and not re.search(r"\byaad mat\b|\bmat yaad\b", t)
 
 
+def worth_keeping(text: str) -> bool:
+    """Fit to be saved word for word, when the AI did not put it into its own: no question, no long ramble."""
+    return len(text.split()) <= 30 and not re.search(r"\?|\b(kya|batao|bataiye|what|why)\b|क्या|बताओ", _plain(text))
+
+
 def mode_command(text: str) -> str | None:
     """'super fast mode', 'fast mode on', 'medium mode', 'low mode' -> mode name."""
     t = _plain(text)
@@ -285,6 +292,105 @@ def steps(text: str, cfg: dict) -> list[tuple[str, dict]]:
             return []                                    # several jobs, and not all of them clear
     hit = instant(text, cfg)
     return [hit] if hit else []
+
+
+# "Is link par jao", "Temple Run 2 khelo", "pehla video chalao": something that can be seen right now.
+_THIS = r"(?:is|us|ye|yeh|wo|woh|isi|usi|this|that|the)"
+_KIND = r"(?:link|button|btn|game|video|tab|photo|image|option|cheez|chij|website|site|page|icon|menu|result|file|folder|app)"
+_GO_THERE = (r"(?:(?:ja(?:o|ao|iye|na hai)|jaana hai|chale jao|chalo|le chalo|click (?:karo|kar do|kr do|karna hai|karke (?:chalu karo|kholo))|click|"
+             r"dabao|daba do|press karo|tap karo|select karo|chuno|chun lo|kholo|khol do|khol|open (?:karo|kar do|kr do)|open|"
+             r"(?:chalu|start|play) (?:karo|kar do|kr do)|khelo|khelna hai|khelte hain|chalao|chala do|chalana hai|lagao|laga do)(?: |$))+")
+_NTH = {"pehla": 1, "pehli": 1, "pehle": 1, "pahla": 1, "pahle": 1, "pahli": 1, "first": 1, "dusra": 2, "dusri": 2, "dusre": 2, "doosra": 2, "doosri": 2,
+        "second": 2, "teesra": 3, "teesri": 3, "tisra": 3, "third": 3, "chautha": 4, "fourth": 4, "paanchva": 5, "fifth": 5, "aakhri": -1, "last": -1}
+_NO = re.compile(r"\b(mat|nahi|nahin|not|don'?t|never|kya|kaise|kyon|kyun|kab|kaun|what|why|how|when|which|who|naya|naye|new|sab|saare)\b|\?")
+_PLAY = re.compile(r"(?:▶ ?)?(?:play|start|khelo|chalu|continue|resume)(?: (?:now|game|the game|online|free|here))*", re.I)
+_BAR = re.compile(r"address and search|search bar|address bar|or enter address|omnibox", re.I)      # the browser's own
+_LENGTH = re.compile(r"\b\d+ (?:seconds?|minutes?|hours?)\b|\b\d+:\d\d\b")
+
+
+def plays(text: str) -> bool:
+    """A game or a page is to be started, not only opened."""
+    return bool(re.search(r"\b(khel\w*|(?:chalu|start|play) kar\w*|play)\b", _plain(text)))
+
+
+def play_button(items: list):
+    """The button that starts the game or video on this page."""
+    hits = [i for i in items if i.role in ("button", "link") and _PLAY.fullmatch(i.name.strip())]
+    return max(hits, key=lambda i: (i.box[2] - i.box[0]) * (i.box[3] - i.box[1]), default=None)
+
+
+def _bones(s: str) -> str:
+    """How a name sounds, roughly: recognisers write "Moto X3M" in many ways, in two alphabets."""
+    out = "".join(_sound(w) for w in re.findall(r"[a-z0-9]+|[\u0900-\u0963\u0966-\u097f]+", s.lower()))
+    for a, b in (("tion", "shn"), ("ph", "f"), ("ck", "k"), ("c", "k"), ("q", "k"), ("z", "j"), ("x", "ks"), ("th", "t"), ("dh", "d"), ("bh", "b"), ("gh", "g")):
+        out = out.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", out[:1] + re.sub(r"[aeiou]", "", out[1:]))
+
+
+def _called(name: str, items: list):
+    """The one thing on the screen with this name. None when it is not clear which."""
+    hits = screen.find(name, items)
+    w = screen._norm(name)
+    if hits and (len(hits) == 1 or len({i.name for i in hits}) == 1 or len(w) > 3):
+        if difflib.SequenceMatcher(None, screen._norm(hits[0].name), w).ratio() > .78 or re.search(rf"\b{re.escape(w)}\b", screen._norm(hits[0].name)) \
+                or set(w.split()) <= set(screen._norm(hits[0].name).split()):
+            return hits[0]
+    want = _bones(name)
+    if len(want) < 4:
+        return None
+    close = {}
+    for i in items:
+        got = _bones(i.name)
+        r = difflib.SequenceMatcher(None, got, want).ratio() if abs(len(got) - len(want)) < 6 else 0
+        if len(got) > len(want) and got.startswith(want):
+            r = max(r, .9)
+        close.setdefault(round(r, 3), i)
+    best = sorted(close, reverse=True)[:2]
+    return close[best[0]] if best and best[0] >= .84 and (len(best) < 2 or best[0] - best[1] > .03) else None
+
+
+def _results(kind: str, items: list, title: str) -> list:
+    """The videos of a page, in the order they are shown. Only where it is clear what counts: the first link of a
+    search page is often an advertisement, so there the AI looks."""
+    if kind not in ("video", "", "gaana", "song") or "youtube" not in title.lower():
+        return []
+    links = [i for i in items if i.role == "link"]
+    found = [i for i, after in zip(links, [*links[1:], None]) if len(i.name) > 3 and not i.name.startswith("Go to channel") and (
+        (len(i.name) > 15 and _LENGTH.search(i.name)) or (after and after.name.startswith("Go to channel")))]     # a live video has no length
+    return list({i.name: i for i in reversed(found)}.values())[::-1]
+
+
+def on_screen(text: str, cfg: dict, items: list, title: str = "", cursor: tuple | None = None):
+    """The thing in front of the user that they want pressed, or None: then the AI works it out.
+    `cursor`: where the user has pointed with the mouse, for "is link par jao"."""
+    t = re.sub(r"\bper\b", "par", _clean(text, cfg.get("nickname", "")))
+    t = re.sub(r"\b(?:is|us)(pe|par)\b", r"is par", t)
+    if not t or len(t.split()) > 10 or _NO.search(t) or "volume" in t:
+        return None
+    items = [i for i in items if not (i.role == "text box" and _BAR.search(i.name))]
+    there = rf"(?:{_THIS} )?(?:{_KIND} )?(?:ko |par |pe |mein |me )?{_GO_THERE}"
+    m = re.fullmatch(rf"(?:{_THIS} )?(?:{_KIND} )(?:par |pe |mein )?(?:jao|jaana hai|chalo) (.+)", t)
+    name = m.group(1) if m else ""
+    if not name and re.fullmatch(there, t):      # no name at all: a Play button, or what the mouse points at
+        if plays(t) and (it := play_button(items)):
+            return it
+        if re.match(rf"{_THIS}\b", t) and cursor:
+            under = [i for i in items if i.role != "slider" and i.box[0] <= cursor[0] < i.box[2] and i.box[1] <= cursor[1] < i.box[3]]
+            return min(under, key=lambda i: (i.box[2] - i.box[0]) * (i.box[3] - i.box[1]), default=None)
+        return None
+    if not name:
+        m = re.fullmatch(rf"(.+?)(?: (?:wala|wali|wale))?(?: {_KIND})?(?: (?:ko|par|pe|mein|me))? {_GO_THERE}", t) \
+            or re.fullmatch(r"(?:open|play|click(?: on)?|go to|start|select|press)(?: the)? (.+)", t)
+        if not m:
+            return None
+        name = re.sub(rf"^{_THIS} (?:{_KIND} (?:ko |par |pe )?)?", "", m.group(1)).strip()
+    words = name.split()
+    if words and words[0] in _NTH and (len(words) == 1 or re.fullmatch(_KIND + "|gaana|song", words[-1])) and len(words) < 3:
+        kind = words[1] if len(words) > 1 else next(iter(re.findall(rf"\b{_KIND}\b", t)), "")
+        hits, n = _results(kind, items, title), _NTH[words[0]]
+        return hits[n - 1 if n > 0 else -1] if hits and len(hits) >= abs(n) else None
+    name = re.sub(rf" {_KIND}$", "", name)
+    return _called(name, items) if len(name) > 1 and name not in _NTH and not re.fullmatch(_KIND, name) else None
 
 
 def clock(text: str, cfg: dict) -> str | None:

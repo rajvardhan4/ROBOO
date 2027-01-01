@@ -79,6 +79,9 @@ def _say(name: str, a: dict, out: str) -> tuple | None:
                 "sleep": (("computer sleep", "kar", "kar diya"), ("Putting", "put", "put", "the computer to sleep"))}.get(
             what, ((f"computer {what}", "kar", "kar diya"), ("Starting", "started", "start", f"the {what}")))
     if name == "type_text":
+        if get("into"):
+            x = _name(get("into"))
+            return (f"{x} mein text", "likh", "likh diya"), ("Filling in", "filled in", "fill in", x)
         return ("text", "likh", "likh diya"), ("Typing", "typed", "type", "the text")
     if name == "press_keys":
         k = "+".join(p.strip().capitalize() for p in get("keys").split("+"))
@@ -208,11 +211,34 @@ def open_failures(tools: list) -> list:
             and not any(m not in fast.READ_ONLY and not fast.failed(p) for m, _, p in tools[i + 1:])]
 
 
+def _told_shorter(tools: list, hi: bool) -> list:
+    """(tool, sentence part) of everything that worked, the way a person would sum it up: a filled form is one
+    thing, and so is a game that was opened and started."""
+    good = [(n, a, o, did(n, a, o, hi)) for n, a, o in tools if not fast.failed(o)]
+    good = [g for g in good if g[3]]
+    boxes = [_name(str(a["into"])) for n, a, o, t in good if n == "type_text" and a.get("into") and "cannot be seen" not in o]
+    clicks = [i for i, g in enumerate(good) if g[0] == "click" and "Nothing visible changed" not in g[2]]
+    out, filled = [], False
+    for i, (n, a, o, t) in enumerate(good):
+        if len(boxes) > 1 and n == "type_text" and a.get("into") and "cannot be seen" not in o:
+            if not filled:
+                both = ", ".join(boxes[:-1]) + (" aur " if hi else " and ") + boxes[-1]
+                out.append((n, f"{both} bhar diye" if hi else f"filled in {both}"))
+            filled = True
+        elif i in clicks and i + 1 in clicks and fast._PLAY.fullmatch(str(good[i + 1][1].get("target") or "").strip()):
+            x = _name(str(a.get("target") or ""))
+            out.append((n, f"{x} chala diya" if hi else f"started {x}"))
+        elif i in clicks and i - 1 in clicks and fast._PLAY.fullmatch(str(a.get("target") or "").strip()):
+            continue
+        else:
+            out.append((n, t))
+    return out
+
+
 def report(tools: list, hi: bool, female: bool, call: str = "", unseen: bool = False) -> str:
     """One spoken sentence about everything that was really done. `unseen`: the window of what was
     opened has not come up."""
-    good = [(n, did(n, a, o, hi)) for n, a, o in tools if not fast.failed(o)]
-    good = [(n, t) for n, t in good if t]
+    good = _told_shorter(tools, hi)
     if any(n not in _ON_THE_WAY for n, _ in good):
         good = [g for g in good if g[0] not in _ON_THE_WAY]
     said = list(dict.fromkeys(t for _, t in good))[-3:]

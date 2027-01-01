@@ -729,6 +729,21 @@ class OpenAISession(Session):
                 s = copy.copy(self)
                 s.model = other
                 return s.vision(image_b64, prompt)
+        try:
+            return self._look(image_b64, prompt)
+        except ProviderError as e:
+            if self.cfg.get("provider") != "nvidia" or not e.transient:
+                raise
+            for other in [m for m in self.cfg.get("_models", list)() if _SEES.search(m) and m != self.model][:2]:
+                s = copy.copy(self)
+                s.model = other
+                try:
+                    return s._look(image_b64, prompt)
+                except ProviderError:
+                    continue
+            raise
+
+    def _look(self, image_b64, prompt):
         msg = self._post([{"role": "user", "content": [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}}]}],

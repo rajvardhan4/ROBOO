@@ -26,6 +26,10 @@ _GROUPS = {
     "facebook": "फेसबुक", "firefox": "फायरफॉक्स", "edge": "एज", "incognito": "इनकॉग्निटो इन्कॉग्निटो",
     "bhejo": "भेजो", "bhej": "भेज", "message": "मैसेज", "delete": "डिलीट", "hatao": "हटाओ", "ho": "हो", "gaya": "गया",
     "hua": "हुआ", "ya": "या", "hai": "है", "haan": "हाँ हां", "excel": "एक्सेल", "word": "वर्ड", "paint": "पेंट", "hey": "हे", "ab": "अब", "abhi": "अभी", "khud": "खुद ख़ुद", "tum": "तुम", "off": "ऑफ ऑफ़", "please": "प्लीज़ प्लीज", "zara": "ज़रा जरा",
+    "link": "लिंक", "is": "इस", "us": "उस", "ye": "ये यह", "wo": "वो वह", "isko": "इसको इसे", "usko": "उसको उसे", "ispe": "इसपे इसपर",
+    "jaana": "जाना", "game": "गेम", "khelo": "खेलो", "khelna": "खेलना", "video": "वीडियो विडियो", "pehla": "पहला पहले पहली",
+    "dusra": "दूसरा दूसरे दूसरी", "teesra": "तीसरा तीसरे तीसरी", "aakhri": "आखिरी आख़िरी", "tab": "टैब", "first": "फर्स्ट फ़र्स्ट", "second": "सेकंड सेकेंड",
+    "wali": "वाली", "wale": "वाले", "karna": "करना", "chala": "चला", "chale": "चले", "press": "प्रेस", "select": "सेलेक्ट सिलेक्ट", "yahan": "यहाँ यहां",
 }
 _WORDS = {unicodedata.normalize("NFC", h): r for r, hs in _GROUPS.items() for h in hs.split()}
 _DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -82,3 +86,23 @@ _HINGLISH = re.compile(r"\b(kholo|khol|karo|kar|kro|do|de|mein|hai|hain|ka|ki|ke
 
 def is_hinglish(text: str) -> bool:
     return bool(_DEVA.search(text) or _HINGLISH.search(text))
+
+
+# A reply is heard as English only when it clearly is: an English voice mangles "saamne la diya", while
+# a Hindi voice says the odd English word the way Indians do.
+_ENGLISH = re.compile(r"\b(?:the|is|are|was|were|you|your|i|it|its|of|and|for|with|this|that|have|has|on|in|at|an?|not|what|will|can|there|my)\b|\w'(?:s|m|re|ve|ll|t)\b", re.I)
+_ALSO_HINDI = {"is", "in", "an", "a", "the", "on"}
+
+
+def sounds_english(text: str) -> bool:
+    words = [w.lower() for w in _ENGLISH.findall(text)]
+    return not is_hinglish(text) and len(words) >= 1 and (len(words) >= 2 or not set(words) <= _ALSO_HINDI)
+
+
+# Written like English words, so a voice reads them as English: "us file me" became "ask find".
+_READ = {"us": "उस", "me": "में", "maine": "मैंने"}
+
+
+def readable(text: str) -> str:
+    """For a Hindi voice: the few Roman words it would take for English ones."""
+    return re.sub(r"\b[A-Za-z]+\b", lambda m: _READ.get(m.group().lower(), m.group()) if not m.group().isupper() else m.group(), text)

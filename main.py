@@ -61,10 +61,10 @@ os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 import psutil
 import webview
 
-from core import (agenda, config, consent, dock, eleven, eyes, fast, hindi, history, mail, memory, pointer, providers, reminders, tell, tools,
+from core import (agenda, config, consent, dock, eleven, eyes, fast, hindi, history, mail, memory, pointer, providers, reminders, screen, tell, tools,
                   voice, voiceid, winutil)
 from core.config import RES_DIR
-from core.guard import Stopped, guard
+from core.guard import Stopped, guard, mouse
 
 if winutil.IS_MAC:
     from core import mac
@@ -143,7 +143,7 @@ call click with the text on it right away; it finds close matches by itself. Onl
 the text ("pehla video chalao") call screen_items first. You see the screen all the time: a message may begin with \
 what is in front now and what can be pressed there, so use those names at once instead of calling screen_items. "Is page par", "yeh", "wala button" mean what is \
 on screen now, so do not open or search anything new for them. To fill a \
-box: click it, then type_text. Use scroll to see more and window to switch apps. click \
+box: type_text with `into`, no click before it; a whole form goes in one response, one call per box. Use scroll to see more and window to switch apps. click \
 answers with what is new on the screen: go on from that, and call screen_items only when it is not enough. Sliders and moving \
 things by hand: drag. Never fill in passwords or codes.
 - To do something inside an app (new tab, save), use press_keys with its shortcut \
@@ -173,6 +173,12 @@ video" on an open page: click or press_keys there, do not open the site again.
 not found and the name is a website, use open_url.
 - Speech recognition mishears names. When the text makes no sense, use the "may also have been" versions and \
 what is open to work out what {user} meant, and do that.
+- Get there, do not just look it up. "Ye kholo", "is link par jao", "ye game khelo", "ispe click karke chalu karo" mean: be on that \
+page, with the game or video running. What they name is usually on the screen already: click it by its name, never guess an address for \
+something you can see there. Not there? Open the site itself and go on inside it: type_text(into="Search", enter=true), click the \
+result, click Play. A page with search results is never the end, unless {user} only asked to search. Do not ask which one: take the \
+best match. Several clicks that follow from each other go in ONE response: click waits by itself until the new page is there.
+- An older instruction or memory never replaces what {user} asks for now.
 - Follow-ups belong to what you were just doing: "usmein", "uske andar", "ab", "wahi" mean the window in \
 front now. Carry on there; do not start over.
 - While you work you are a small window that stays on top. "Top left mein chale jao", "bade ho jao" are \
@@ -235,7 +241,7 @@ class Speech:
         if not self.a.barged:
             self.a.listener.paused = True
         if self.count == 0:
-            self.hinglish = hindi.is_hinglish(spoken) or (self.hinglish and len(spoken.split()) < 5)
+            self.hinglish = not hindi.sounds_english(spoken) if fast._hinglish(self.a.cfg) else hindi.is_hinglish(spoken)
         self.a.said.append(spoken)
         self.a.sound_until = max(self.a.sound_until, time.time() + 15)       # corrected when the sound is there
         seq, self.count = self.count, self.count + 1
@@ -407,9 +413,13 @@ class Assistant:
         """ROBOO was opened: greet by name, ask what to do, and listen at once - no name needed."""
         name, call = (self.cfg.get("user_name") or "").strip(), (self.cfg.get("call_me") or "").strip()
         who = " ".join(w for w in (name[:1].upper() + name[1:], call if call.lower() != name.lower() else "") if w)
-        text = f"Haan ji {who}, boliye, kya karna hai?" if who else "Haan ji, boliye, kya karna hai?"
-        if self.unfinished:
-            text = f"Haan ji{' ' + who if who else ''}, pichla kaam adhoora reh gaya tha. Use poora karun, ya kuch aur karna hai?"
+        who, now = f" {who}" if who else "", time.localtime()
+        first = self.cfg.get("last_open") != time.strftime("%Y-%m-%d", now)
+        self.cfg = config.save({"last_open": time.strftime("%Y-%m-%d", now)})
+        part = "morning" if 4 <= now.tm_hour < 12 else "afternoon" if 12 <= now.tm_hour < 17 else "evening"
+        text = f"Good {part}{who}, welcome!" if first else f"Haan, welcome{who}!"
+        text += " Pichla kaam adhoora reh gaya tha. Use poora karun, ya kuch aur karna hai?" if self.unfinished else \
+            " Aaj kya karna hai, bataiye." if first else " Ab kya karna hai, bataiye."
         self._invited, self._arm_after = time.time() + self.TALK, True
         self._talk(True)
         self.say(text)
@@ -419,6 +429,7 @@ class Assistant:
     def pill_prefs(self) -> None:
         if self.dock:
             self.dock.pill.words = not self.cfg.get("voice_enabled", True)
+            self.dock.pill.text = bool(self.cfg.get("pill_text"))
             self.dock.pill.auto = bool(self.cfg.get("auto_listen"))
             self.dock.pill.light = self.cfg.get("theme") != "dark"
 
@@ -678,6 +689,10 @@ class Assistant:
         if now:
             return now
         steps = fast.steps(text, self.cfg)
+        if not steps or (steps[0][0] in ("media_control", "click") and len(steps) == 1):
+            done = self._press(turn, text)       # something that can be seen right now
+            if done:
+                return done
         # a standing instruction may change what to do
         if not steps or any(memory.concerned(text, n) for n, _ in steps):
             return None
@@ -692,6 +707,37 @@ class Assistant:
             return None
         return fast.aloud(self._tongue(text), name, args) if not fast.failed(out) and name == "power" and args.get("action") != "lock" \
             else "DONE"
+
+    def _press(self, turn: Turn, text: str) -> str | None:
+        """"Is link par jao", "Temple Run 2 khelo": on the screen already, so click it without asking the AI."""
+        hwnd = winutil.target() if winutil.CONTROL and tools.ctx.eyes else None
+        if not hwnd or winutil.process(hwnd) in tools._COMMAND_APPS - {"explorer", "code", "cursor"}:
+            return None
+        try:
+            items, title = tools.ctx.eyes.items(hwnd), winutil.title(hwnd)
+        except Exception:                        # the window is just closing
+            return None
+        at = mouse()[0]
+        pointed = at if at != pointer.last else None        # where ROBOO left the cursor the user did not point
+        it = next((i for t in (text, *turn.others[:1]) if (i := fast.on_screen(t, self.cfg, items, title, pointed))), None)
+        if not it or memory.concerned(f"{text} {it.name}", "click"):
+            return None
+        out = self._run_tool(turn, "click", {"target": it.name, "nth": screen.find(it.name, items).index(it) + 1})
+        if fast.failed(out) and not out.startswith("Not done"):
+            turn.tools = []                      # nothing happened: the AI can find another way
+            return None
+        if fast.failed(out) or "Nothing visible changed" in out:
+            return None                          # the AI goes on from there, and knows what was tried
+        if fast.plays(text) and not fast._PLAY.fullmatch(it.name.strip()):
+            end = time.time() + 4                # the page of the game: press its Play button, when it has one
+            while time.time() < end and not turn.cancelled.is_set():
+                front = winutil.target()
+                button = fast.play_button(tools.ctx.eyes.items(front)) if front else None
+                if button:
+                    self._run_tool(turn, "click", {"target": button.name})
+                    break
+                time.sleep(.2)
+        return "DONE"
 
     def _local_command(self, turn: Turn, text: str) -> str | None:
         """When no AI is reachable, still handle 'open X' / 'X kholo' / 'play X'."""
@@ -1126,7 +1172,7 @@ class Assistant:
             if turn.resumes or (len(turn.text.split()) < 5 and consent.no(turn.text)):
                 self.unfinished = []
             called = {n for n, _, _ in turn.tools}
-            if fast.to_keep(turn.text) and "remember" not in called:
+            if fast.to_keep(turn.text) and "remember" not in called and fast.worth_keeping(turn.text):
                 tools.remember(turn.text, True)  # the AI forgot to: keep the user's own words
                 called.add("remember")
             if "remember" in called:
@@ -1181,6 +1227,8 @@ class Assistant:
                 stamp = time.strftime("%A %d %B %Y, %I:%M %p")
                 turn.open = turn.open and not self._said_before(text)
                 heard = "(heard without your name) " if turn.open else ""
+                if turn.tools:                   # tried without the AI just now
+                    heard += f"(already tried for this: {'; '.join(f'{n} {a} -> {o[:160]}' for n, a, o in turn.tools)}) "
                 if turn.fresh:
                     heard = "(a new conversation starts) " + heard
                 if turn.others:
@@ -1188,7 +1236,7 @@ class Assistant:
                 if tools.ctx.eyes:
                     names = fast.about_screen(text)
                     tools.ctx.private = tools.ctx.private or names
-                    heard += tools.ctx.eyes.words(names)
+                    heard += tools.ctx.eyes.words(names, text)
                 reply = self._ask(turn, f"[{stamp}] {heard}{text}") or "DONE"
         except Cancelled:
             return
@@ -1457,6 +1505,8 @@ class Api:
                 return {"ok": False, "error": str(e)}
         config.save(cand)
         self._assistant.reset()
+        if values.get("dock") in dock.SPOTS and self._assistant.dock:
+            self._assistant.dock.spot = values["dock"]       # used the next time it gets small
         return {"ok": True, "state": self.get_state()}
 
     # -- Gmail and calendar -------------------------------------------------------

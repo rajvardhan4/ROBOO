@@ -486,6 +486,12 @@ const NX = {
     $("fLang").innerHTML = st.languages.map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
     $("themes").innerHTML = Object.entries(LOOKS).map(([k, v]) => `<button type="button" data-t="${k}">${v}</button>`).join("");
     $("themes").querySelectorAll("button").forEach((b) => b.onclick = () => this.pickTheme(b.dataset.t));
+    $("secs").innerHTML = Object.entries(this.SECS).map(([k, v]) => `<button type="button" data-k="${k}">${v}</button>`).join("");
+    $("secs").querySelectorAll("button").forEach((b) => b.onclick = () => this.section(b.dataset.k));
+    $("fDock").innerHTML = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"]
+      .map((s) => `<option value="${s}">${s[0].toUpperCase() + s.slice(1).replace("-", " ")}</option>`).join("") + `<option value="">Where I dragged it</option>`;
+    $("fMode").innerHTML = Object.entries(st.modes || {}).map(([k, v]) => `<button type="button" data-m="${k}">${esc(v)}</button>`).join("");
+    $("fMode").querySelectorAll("button").forEach((b) => b.onclick = () => this.pickMode(b.dataset.m));
     $("fNick").oninput = () => { $("nickPreview").textContent = $("fNick").value || "Your AI"; };
     $("fKey").oninput = () => { clearTimeout(this._kt); this._kt = setTimeout(() => this.detect(), 350); };
     $("fProvider").onchange = () => this.providerChanged(true);
@@ -499,6 +505,8 @@ const NX = {
     const c = this.st.config;
     $("fNick").value = c.nickname || ""; $("fNick").oninput();
     $("fUser").value = c.user_name || "";
+    $("fCall").value = c.call_me || ""; $("fText").checked = !!c.pill_text; this.pickMode(c.mode);
+    $("fDock").value = c.dock || ""; if ($("fDock").selectedIndex < 0) $("fDock").value = "";
     $("fKey").value = ""; $("fKey").placeholder = c.has_key ? `Saved key ${c.key_hint} — leave blank to keep` : "Paste any AI API key - Claude, Gemini, OpenAI, Groq, OpenRouter...";
     $("fProvider").value = c.provider || "anthropic";
     $("fModel").value = c.provider === "gemini" && c.model === "gemini-flash-latest" ? "auto" : c.model || ""; $("fBase").value = c.base_url || "";
@@ -512,8 +520,17 @@ const NX = {
     $("saveAnyway").style.display = "none"; $("detectBadge").classList.remove("show");
   },
 
+  SECS: { you: "You and me", ai: "AI", voice: "Voice", listen: "Listening", look: "Look and speed", small: "Small window", mail: "Mail and calendar" },
+  section(k) {
+    $("setup").querySelectorAll("[data-sec]").forEach((f) => f.classList.toggle("other", !!k && f.dataset.sec !== k));
+    $("secs").querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.k === k));
+    $("secTitle").textContent = this.SECS[k] || "";
+    $("setup").querySelector(".form").scrollTop = 0;
+  },
+
   openSetup(settings) {
     this.settingsMode = settings;
+    this.section(settings ? "you" : null);
     $("setup").classList.toggle("settings", settings);
     $("setupKicker").textContent = settings ? "Settings" : "Welcome";
     $("activateBtn").querySelector("span").textContent = settings ? "Save" : "Start";
@@ -524,6 +541,11 @@ const NX = {
   },
   openSettings() { this.openSetup(true); },
   closeSettings() { this.pickTheme(this.st.config.theme); $("setup").classList.remove("show"); },
+
+  pickMode(m) {
+    this.mode = m;
+    $("fMode").querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.m === m));
+  },
 
   pickVoice(v) {
     this.voice = v;
@@ -705,12 +727,14 @@ const NX = {
       api_key: $("fKey").value.trim(), model: $("fModel").value.trim(), base_url: $("fBase").value.trim(),
       voice: this.voice || "en-IN-PrabhatNeural", language: $("fLang").value, theme: this.theme || "light",
     };
-    if (this.settingsMode) { v.voice_enabled = $("fVoiceOn").checked; v.auto_listen = $("fAuto").checked; }
+    if (this.settingsMode) { v.voice_enabled = $("fVoiceOn").checked; v.auto_listen = $("fAuto").checked;
+      v.call_me = $("fCall").value.trim(); v.pill_text = $("fText").checked; if (this.mode) v.mode = this.mode; if ($("fDock").value) v.dock = $("fDock").value; }
     const msg = $("setupMsg"); msg.className = "setup-msg";
-    if (!v.nickname) { msg.textContent = "Give your assistant a nickname."; return $("fNick").focus(); }
+    const need = (k) => this.settingsMode && this.section(k);       // show the page with the empty field
+    if (!v.nickname) { need("you"); msg.textContent = "Give your assistant a nickname."; return $("fNick").focus(); }
     const local = ["ollama", "lmstudio"].includes(v.provider);
-    if (!v.api_key && !local && !this.st.config.has_key) { msg.textContent = "Paste an API key."; return $("fKey").focus(); }
-    if (!v.model) { msg.textContent = "Choose a model (press Scan to list them)."; return $("fModel").focus(); }
+    if (!v.api_key && !local && !this.st.config.has_key) { need("ai"); msg.textContent = "Paste an API key."; return $("fKey").focus(); }
+    if (!v.model) { need("ai"); msg.textContent = "Choose a model (press Scan to list them)."; return $("fModel").focus(); }
     const c = this.st.config;
     const linkChanged = v.api_key || v.provider !== c.provider || v.model !== c.model || v.base_url !== (c.base_url || "");
     const btn = $("activateBtn"); btn.classList.add("busy"); btn.querySelector("span").textContent = "Connecting...";

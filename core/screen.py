@@ -137,6 +137,31 @@ def show_tab(tab) -> None:
     tab[2].GetCurrentPattern(10010).QueryInterface(mod.IUIAutomationSelectionItemPattern).Select()
 
 
+def in_box(it: Item) -> bool:
+    """Is the cursor in this text box?"""
+    try:
+        _, ui = _uia()
+        e = ui.GetFocusedElement()
+        r = e.CurrentBoundingRectangle
+        x, y = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+        l, t, rr, b = it.box
+        inside = l - 4 <= x <= rr + 4 and t - 4 <= y <= b + 4
+        return inside and e.CurrentControlType in (50004, 50003, 50030, 50026, 50025)
+    except Exception:
+        return False
+
+
+def no_box() -> bool:
+    """In a browser: the page itself has the keyboard, so typing would go nowhere."""
+    try:
+        _, ui = _uia()
+        e = ui.GetFocusedElement()
+        return e.CurrentControlType in (50030, 50005, 50000, 50032, 50033) and (
+            not e.GetCurrentPropertyValue(30043) or bool(e.GetCurrentPropertyValue(30046)))        # no value, or read only
+    except Exception:
+        return False
+
+
 def focused_text() -> str | None:
     """What is written in the box the cursor is in, None when it does not say."""
     try:
@@ -153,3 +178,9 @@ if sys.platform == "darwin":                     # the same questions, answered 
 
     def items(hwnd) -> list[Item]:
         return [Item(*i) for i in mac.items(hwnd)]
+
+    def in_box(it: Item) -> bool:
+        return it.name in focused()[0]
+
+    def no_box() -> bool:
+        return False

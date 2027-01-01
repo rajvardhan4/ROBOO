@@ -71,11 +71,29 @@ def rules_prompt() -> str:
 # Words that say what a tool is about, to see whether a standing instruction concerns it.
 _ABOUT = {"play_youtube": "youtube song gaana gaane gana video music", "media_control": "song gaana gaane gana video music",
           "set_volume": "volume awaaz awaz sound", "open_url": "browser chrome firefox edge brave tab website link",
-          "open_app": "app apps open kholna kholo"}
+          }
 _WORDS = re.compile(r"[a-z\u0900-\u097f]{4,}|tab|app")
 
 
+# Words in every second request: they do not show what an instruction is about.
+_COMMON = set("open opens opened kholo khol kholna kholne khole click karo karna karne karke karta kare kaam chalao chala chalana play "
+              "start chalu dabao scroll search link button page screen hamesha always yaad rakhna rakho aage never mein main "
+              "apps when then that this with from should jaise wala wali uske usme usko isko mujhe mere mera meri tumhe tumhein kuch "
+              "automatically jab bhi bolu bolun user agar nahi nahin".split())
+_BROWSERS = r"firefox|chrome|edge|brave|opera|vivaldi|safari"
+_CHANGES = re.compile(rf"\b(?:mat|nahi|nahin|never|don'?t|not|only|sirf|instead|jagah|tab|window|pehle|first|pooch\w*|ask|volume|awaaz|{_BROWSERS})\b", re.I)
+
+
+_NO_ASKING = re.compile(r"\b(?:do not|don'?t|never|without|bina|mat|not)\W+(?:\w+\W+){0,2}?(?:ask\w*|pooch\w*|confirm\w*)|\b(?:ask\w*|pooch\w*) (?:mat|nahi)\b")
+
+
 def concerned(text: str, tool: str) -> bool:
-    """Does a standing instruction touch this command? Then the AI, which knows them, decides."""
-    words = set(_WORDS.findall(text.lower())) | set(_ABOUT.get(tool, "").split())
-    return any(words & set(_WORDS.findall(r.lower())) for r in rules())
+    """Would a standing instruction change how this command is done? Then the AI, which knows them, decides.
+    It has to be about the same thing, and say something that makes a difference: an instruction that merely
+    has "open" or "click" in it must not slow down every command."""
+    words = (set(_WORDS.findall(text.lower())) | set(_ABOUT.get(tool, "").split())) - _COMMON
+    for r in rules():
+        r = _NO_ASKING.sub(" ", r.lower())       # "do not ask, just play": that is what happens anyway
+        if words & (set(_WORDS.findall(r)) - _COMMON) and {c.lower() for c in _CHANGES.findall(r)} - set(text.lower().split()):
+            return True
+    return False

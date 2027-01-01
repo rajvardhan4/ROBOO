@@ -104,6 +104,13 @@ button { cursor: pointer; border: 0; background: none; }
 .form input[type=file] { padding-top: 8px; font-size: 12.5px; } .form select option { background: var(--solid); color: var(--ink); }
 .form input:focus, .form select:focus { outline: 0; border-color: var(--accent); }
 .keyrow { display: flex; gap: 8px; } .ghost { padding: 0 15px; min-height: 34px; border-radius: 11px; border: 1px solid var(--line); font-size: 13.5px; color: var(--ink); white-space: nowrap; } .ghost:hover { background: var(--field); }
+/* settings by subject: a list on the left, one subject on the right */
+#setup.settings .form > .other.other.other { display: none !important; }
+#setup.settings .setup-card { width: min(940px, 100%); height: min(660px, 100%); padding: 24px 26px; display: grid; grid-template: auto 1fr auto auto / 200px 1fr; column-gap: 28px; overflow: hidden; }
+#setup.settings .setup-head { grid-column: 1 / 3; } #setup.settings .setup-head .dim { display: none; }
+#setup.settings .secs { display: flex !important; grid-row: 2 / 5; flex-direction: column; gap: 4px; overflow-y: auto; }
+.secs button { text-align: left; padding: 11px 14px; border-radius: 12px; font-size: 15px; color: var(--soft); } .secs button:hover { background: var(--field); } .secs .sel, .secs .sel:hover { background: var(--accent); color: var(--on); }
+#setup.settings .form { overflow-y: auto; align-content: start; padding: 2px 6px 6px 2px; } #setup.settings .sec-title { display: block !important; grid-column: span 2; margin: 0; font-size: 20px; }
 .badge { display: none; color: var(--ok); } .badge.show { display: inline; }
 .gender, .themes { display: flex; gap: 4px; padding: 4px; border-radius: 13px; background: var(--field); } .gender button, .themes button { flex: 1; height: 36px; border-radius: 10px; color: var(--soft); } .gender .sel, .themes .sel { background: var(--accent); color: var(--on); font-weight: 600; }
 .toggles { flex-direction: column; gap: 10px; } .tog { display: flex; align-items: center; gap: 11px; color: var(--ink); font-size: 14.5px; cursor: pointer; }
@@ -121,4 +128,4 @@ button { cursor: pointer; border: 0; background: none; }
 #toasts { position: fixed; z-index: 9; left: 22px; top: 82px; display: flex; flex-direction: column; gap: 8px; } .toast { max-width: 340px; padding: 11px 16px; border-radius: 15px; box-shadow: var(--shade); font-size: 14px; animation: rise .3s; transition: opacity .5s; } .toast b { display: block; } .toast.out { opacity: 0; }
 
 @media (max-width: 900px) { .topbar { grid-template-columns: auto 1fr auto; } .brand b { display: none; } .modes { justify-self: center; } .modes button { padding: 5px 9px; font-size: 12px; } .tools button { width: 32px; } #intelCards { left: 50%; right: auto; transform: translateX(-50%); } }
-@media (max-width: 620px) { .form, .slots { grid-template-columns: 1fr; } .span2 { grid-column: span 1; } .modes button { padding: 5px 6px; font-size: 11px; } .tools .line { display: none; } }
+@media (max-width: 620px) { #setup.settings .setup-card { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr auto auto; } #setup.settings .secs { grid-row: 2; flex-direction: row; } #setup.settings .setup-head, #setup.settings .sec-title { grid-column: 1; } .secs button { white-space: nowrap; } .form, .slots { grid-template-columns: 1fr; } .span2 { grid-column: span 1; } .modes button { padding: 5px 6px; font-size: 11px; } .tools .line { display: none; } }

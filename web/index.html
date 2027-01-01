@@ -55,42 +55,50 @@
       <div class="preview" id="nickPreview">Your AI</div>
       <div class="kicker dim">Name your assistant, connect any AI, and bring it online.</div>
     </div>
+    <nav class="secs settings-only" id="secs"></nav>
     <div class="form">
-      <label class="f span2">Assistant nickname
+      <h3 class="sec-title settings-only" id="secTitle"></h3>
+      <label class="f span2" data-sec="you">Assistant nickname
         <input id="fNick" maxlength="24" placeholder="e.g. JARVIS, FRIDAY, NOVA, EDITH">
       </label>
-      <label class="f span2">Your name
+      <label class="f span2" data-sec="you">Your name
         <input id="fUser" maxlength="32" placeholder="What should it call you?">
       </label>
-      <label class="f span2">API key <span id="detectBadge" class="badge"></span>
+      <label class="f span2 settings-only" data-sec="you">How it addresses you
+        <input id="fCall" maxlength="24" placeholder="e.g. Sir">
+      </label>
+      <div class="f span2 settings-only" data-sec="you">Memory
+        <div class="keyrow"><button type="button" class="ghost" onclick="NX.closeSettings(); NX.openMemory()">See and delete what it remembers</button></div>
+      </div>
+      <label class="f span2" data-sec="ai">API key <span id="detectBadge" class="badge"></span>
         <div class="keyrow">
           <input id="fKey" type="password" placeholder="Paste any AI API key - Claude, Gemini, NVIDIA, OpenAI, Groq...">
           <button type="button" class="ghost" onclick="NX.toggleKey()">Show</button>
         </div>
       </label>
-      <label class="f">AI provider
+      <label class="f" data-sec="ai">AI provider
         <select id="fProvider"></select>
       </label>
-      <label class="f">Model
+      <label class="f" data-sec="ai">Model
         <div class="keyrow">
           <input id="fModel" list="modelList" placeholder="model id">
           <button type="button" class="ghost" id="scanBtn" onclick="NX.scanModels()">Scan</button>
         </div>
         <datalist id="modelList"></datalist>
       </label>
-      <label class="f span2" id="baseRow">Endpoint URL
+      <label class="f span2" id="baseRow" data-sec="ai">Endpoint URL
         <input id="fBase" placeholder="https://.../v1">
       </label>
-      <div class="f">Voice
+      <div class="f" data-sec="voice">Voice
         <div class="gender" id="fVoice">
           <button type="button" data-v="en-IN-PrabhatNeural">&#x2642;&#xFE0E; Male</button>
           <button type="button" data-v="en-IN-NeerjaNeural">&#x2640;&#xFE0E; Female</button>
         </div>
       </div>
-      <label class="f">Speech language
+      <label class="f" data-sec="listen">Speech language
         <select id="fLang"></select>
       </label>
-      <div class="f span2 settings-only eleven" id="eleven">Real human voices: ElevenLabs (optional)
+      <div class="f span2 settings-only eleven" id="eleven" data-sec="voice">Real human voices: ElevenLabs (optional)
         <div class="keyrow">
           <input id="eKey" type="password" autocomplete="off" placeholder="Paste your ElevenLabs API key">
           <button type="button" class="ghost" id="eConnect" onclick="NX.elevenConnect()">Connect</button>
@@ -107,7 +115,7 @@
           <div class="hint">Your own voice: 1-2 minutes of clear speech, MP3 or WAV. ElevenLabs allows this only on a paid plan.</div>
         </details>
       </div>
-      <div class="f span2 settings-only link" id="gmail">Gmail (optional)
+      <div class="f span2 settings-only link" id="gmail" data-sec="mail">Gmail (optional)
         <div class="keyrow">
           <input id="gAddr" type="email" autocomplete="off" placeholder="Your Gmail address">
           <input id="gPass" type="password" autocomplete="off" placeholder="App Password (16 letters)">
@@ -116,7 +124,7 @@
         </div>
         <div id="gMsg" class="hint"></div>
       </div>
-      <div class="f span2 settings-only link" id="ical">Calendar, read only (optional)
+      <div class="f span2 settings-only link" id="ical" data-sec="mail">Calendar, read only (optional)
         <div class="keyrow">
           <input id="cLink" type="password" autocomplete="off" placeholder="Secret address in iCal format">
           <button type="button" class="ghost" id="cOn" onclick="NX.icalConnect()">Connect</button>
@@ -124,7 +132,7 @@
         </div>
         <div id="cMsg" class="hint"></div>
       </div>
-      <div class="f span2 settings-only" id="vid">Voice ID: listen only to my voice (optional)
+      <div class="f span2 settings-only" id="vid" data-sec="listen">Voice ID: listen only to my voice (optional)
         <p id="vLine" class="readout"></p>
         <div class="keyrow">
           <button type="button" class="ghost" id="vLearn" onclick="NX.voiceLearn()">Meri awaaz seekho</button>
@@ -133,13 +141,25 @@
         </div>
         <div id="vMsg" class="hint"></div>
       </div>
-      <div class="f span2 settings-only">Look
+      <div class="f span2 settings-only" data-sec="look">Look
         <div class="themes" id="themes"></div>
       </div>
-      <div class="f span2 settings-only toggles">
-        <label class="tog"><input type="checkbox" id="fVoiceOn"><span></span>Speak replies</label>
+      <div class="f span2 settings-only toggles" data-sec="voice">
+        <label class="tog"><input type="checkbox" id="fVoiceOn"><span></span>Speak replies aloud</label>
+      </div>
+      <div class="f span2 settings-only toggles" data-sec="listen">
         <label class="tog"><input type="checkbox" id="fAuto"><span></span>Always listening (call it by name)</label>
       </div>
+      <div class="f span2 settings-only" data-sec="look">Speed
+        <div class="gender" id="fMode"></div>
+      </div>
+      <div class="f span2 settings-only toggles" data-sec="small">
+        <label class="tog"><input type="checkbox" id="fText"><span></span>Write each step beside the small window</label>
+        <div class="hint">Off: it only speaks and shows no text there.</div>
+      </div>
+      <label class="f span2 settings-only" data-sec="small">Place on the screen
+        <select id="fDock"></select>
+      </label>
     </div>
     <div id="setupMsg" class="setup-msg"></div>
     <div class="setup-actions">

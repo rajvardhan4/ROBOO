@@ -297,6 +297,25 @@ class Tools(unittest.TestCase):
         self.answer = True
         self.assertEqual(self._click("send", self.ITEMS)[1], (120, 10))
 
+    def test_typing_into_a_named_box(self):
+        I, done = screen.Item, []
+        boxes = [I("Address and search bar", "text box", (0, 0, 9, 9)), I("Your Name", "text box", (0, 50, 100, 70)), I("Email *", "text box", (0, 90, 100, 110))]
+        inside = {"ok": True}
+        with mock.patch.object(tools, "CONTROL", True), mock.patch.multiple(tools, _items=lambda h: boxes, _aim=lambda *a: None, _paste=lambda t: (done.append(t), True)[1],
+                                                                            _gui=lambda: mock.Mock(click=lambda x, y: done.append(y))), \
+                mock.patch.object(winutil, "target", lambda: 1), mock.patch.multiple(winutil, is_at=lambda *a: True, foreground=lambda: 1, process=lambda h: "chrome"), \
+                mock.patch.multiple(screen, in_box=lambda it: inside["ok"], focused_text=lambda: "", focused=lambda: self.box, no_box=lambda: True):
+            self.assertEqual(tools.execute("type_text", {"text": "Raj", "into": "name"}), "Typed it in 'name'.")
+            self.assertEqual(tools.execute("type_text", {"text": "a@b.c", "into": "email box"}), "Typed it in 'email box'.")
+            self.assertEqual(done, [60, "Raj", 100, "a@b.c"])
+            self.assertIn("Your Name | Email *", tools.execute("type_text", {"text": "x", "into": "phone"}))
+            inside["ok"] = False                 # the click did not reach it: nothing may be claimed
+            self.assertTrue(fast.failed(tools.execute("type_text", {"text": "x", "into": "name"})))
+            self.assertTrue(fast.failed(tools.execute("type_text", {"text": "x"})))           # the cursor is in no box at all
+            self.assertEqual(done.count("x"), 0)
+            inside["ok"], self.box = True, ("Password", True)
+            self.assertIn("password", tools.execute("type_text", {"text": "x", "into": "name"}))
+
     def test_click_by_picture(self):
         see = lambda img, q: '```json\n{"x": 10, "y": 20, "label": "gear"}```'
         self.assertEqual(self._click("gear icon", [], vision=see)[1], (120, 90))
@@ -821,6 +840,9 @@ class Hearing(unittest.TestCase):
             def finish(self):
                 self.texts = texts[min(len(made), len(texts)) - 1]
 
+            def put(self, b):
+                pass
+
             audio = b""
 
         done = threading.Event()
@@ -869,7 +891,7 @@ class Hearing(unittest.TestCase):
             def __init__(self, language, sofar):
                 self.texts, self.failed, self.audio = None, False, b""
                 sent.append(list(sofar))
-                self.q = mock.Mock(put=sent[-1].append)
+                self.put = sent[-1].append
 
             def finish(self):
                 self.texts = ["chrome kholo"]
@@ -904,6 +926,9 @@ class VoiceId(unittest.TestCase):
         class Fake:
             def __init__(self, language, sofar):
                 self.texts, self.failed, self.audio, self.q = None, False, b"", mock.Mock()
+
+            def put(self, b):
+                pass
 
             def finish(self):
                 self.texts = ["computer band karo"]
@@ -1048,11 +1073,20 @@ class SmallWindow(unittest.TestCase):
         self.assertEqual(dock.spot_xy("bottom-right", area, size, 14), (1576, 934))
         self.assertEqual(dock.spot_xy("5000,-90", area, size, 14), (1590, 0))    # saved on a bigger screen
 
+    def test_no_text_beside_the_sphere_unless_it_is_switched_on(self):
+        from core import pill
+        p = pill.Pill.__new__(pill.Pill)
+        p.text, p.state, p.steps, p.thinking, p._step_at = False, "PROCESSING", [["1", "Chrome nahi khol paya", "warn"]], "", time.time()
+        self.assertEqual(p._rows(time.time()), ())
+        p.text = True
+        self.assertEqual(len(p._rows(time.time())), 1)
+
     def test_every_step_is_shown_beside_the_sphere(self):
         from core import pill
         p = pill.Pill.__new__(pill.Pill)
         with mock.patch.object(pill.winutil, "IS_WIN", False):
             p.__init__(lambda w: None)
+        p.text = True
         d = dock.Dock.__new__(dock.Dock)
         d.pill, now = p, time.time()
         bare = p.picture(now).size
@@ -1595,8 +1629,16 @@ class Turns(unittest.TestCase):
         a.listener.auto = True
         history.clear()
         self.assertIsNone(a._for_me("youtube kholo", False, []))
+        for hour, hello in ((8, "Good morning"), (14, "Good afternoon"), (20, "Good evening"), (1, "Good evening")):
+            config.save({"last_open": "2000-01-01"})
+            a.cfg = config.load()
+            now = time.struct_time((2027, 1, 2, hour, 0, 0, 5, 2, 0))
+            with mock.patch.object(self.main.time, "localtime", lambda *_: now), mock.patch.object(a, "say") as say:
+                a.welcome()
+                a.welcome()                      # closed and opened again on the same day
+            self.assertEqual([c.args[0] for c in say.call_args_list],
+                             [f"{hello} Raj Sir, welcome! Aaj kya karna hai, bataiye.", "Haan, welcome Raj Sir! Ab kya karna hai, bataiye."])
         a.welcome()
-        self.assertEqual(self.replies(), ["Haan ji Raj Sir, boliye, kya karna hai?"])
         self.assertEqual(a._for_me("youtube kholo", False, []), ("youtube kholo", "voice"))
         with mock.patch.object(a, "submit") as submit:
             a._on_heard("youtube kholo", False)
@@ -1756,6 +1798,72 @@ class Turns(unittest.TestCase):
             for hi in (True, False):
                 self.assertNotIn("zebra", (tell.did(name, args, "ok", hi) + tell.doing(name, args, hi, True)).lower())
         self.assertNotEqual((fast.instant("are play button to dabaao", CFG) or [""])[0], "play_youtube")
+
+    def test_what_is_on_the_screen_is_pressed_without_the_ai(self):
+        I = screen.Item
+        page = [I("Address and search bar", "text box", (0, 0, 900, 30)), I("Temple Run 2", "link", (10, 100, 110, 200)),
+                I("Moto X3M Bike Race Game", "link", (120, 100, 220, 200)), I("Get My Free Consultation", "button", (10, 300, 200, 340)),
+                I("Play", "button", (300, 300, 500, 360)), I("Sign in", "link", (800, 40, 860, 60))]
+        for said, want in (("is link par jao temple run 2", "Temple Run 2"), ("temple run 2 khelo", "Temple Run 2"), ("is game ko khelo moto x3m", None),
+                           ("moto x3m wala game chalao", "Moto X3M Bike Race Game"), ("टेम्पल रन 2 खेलो", "Temple Run 2"),
+                           ("गेट माय फ्री कंसल्टेशन पर क्लिक करो", "Get My Free Consultation"), ("get my free consultation per click karo", "Get My Free Consultation"),
+                           ("is game ko khelo", "Play"), ("isko chalu karo", None), ("play karo", "Play"), ("इस गेम को चालू करो", "Play"),
+                           ("temple run 2 mat kholo", None), ("temple run kya hai", None), ("minecraft khelo", None), ("arijit ke gaane chalao", None), ("link kholo", None),
+                           ("naya tab kholo", None), ("volume 40 karo", None)):
+            got = fast.on_screen(said, CFG, page)
+            self.assertEqual(got.name if got else None, want, said)
+        at = lambda said, cur: getattr(fast.on_screen(said, CFG, page[:4], "", cur), "name", None)
+        self.assertEqual(at("is link par jao", (50, 150)), "Temple Run 2")        # what the mouse points at
+        self.assertEqual(at("ispe click karo", (150, 150)), "Moto X3M Bike Race Game")
+        self.assertIsNone(at("is link par jao", (600, 600)))
+        self.assertIsNone(at("is link par jao", None))
+        tube = [I("Home", "link", (0, 50, 50, 60)), *(I(f"Song number {n} 3 minutes, {n} seconds", "link", (100, n * 100, 300, n * 100 + 80)) for n in (1, 2, 3))]
+        name = lambda said, title: getattr(fast.on_screen(said, CFG, tube, title), "name", "")[:13]
+        self.assertEqual([name("pehla video chalao", "x - YouTube"), name("दूसरा वीडियो चलाओ", "x - YouTube"), name("last video chalao", "x - YouTube")],
+                         ["Song number 1", "Song number 2", "Song number 3"])
+        tube[1:1] = [I("Live radio", "link", (9, 9, 99, 99)), I("Go to channel Lofi", "link", (9, 99, 99, 120))]
+        self.assertEqual(name("pehla video chalao", "x - YouTube"), "Live radio")
+        self.assertEqual(name("pehla video chalao", "Some page"), "")             # unclear what counts: the AI looks
+
+    def test_a_visible_game_is_opened_and_started(self):
+        I, calls = screen.Item, []
+        one, two = [I("Temple Run 2", "link", (0, 0, 9, 9))], [I("Play now", "button", (0, 0, 9, 9))]
+        eyes = mock.Mock(items=lambda h: two if calls else one, words=lambda *a: "")
+
+        def go(name, args):
+            calls.append((name, args["target"]))
+            return f"Clicked link '{args['target']}' in X. Something new opened."
+        with mock.patch.object(winutil, "CONTROL", True), mock.patch.object(winutil, "target", lambda: 1), mock.patch.multiple(winutil, title=lambda h: "Poki", process=lambda h: "chrome"), \
+                mock.patch.object(tools.ctx, "eyes", eyes), mock.patch.object(tools, "execute", go), mock.patch.object(tools, "show_result", lambda: None), \
+                mock.patch.object(self.a, "_ask", side_effect=AssertionError("no AI needed")):
+            self.a.submit("temple run 2 khelo", source="voice")
+            said = self.replies()[-1]
+        self.assertEqual(calls, [("click", "Temple Run 2"), ("click", "Play now")])
+        self.assertIn("aine Temple Run 2 chala diya", said)
+        form = [("type_text", {"text": "a", "into": b}, f"Typed it in '{b}'.") for b in ("Name", "Email")]
+        self.assertEqual(tell.report(form, True, False, "Sir"), "Sir, maine Name aur Email bhar diye.")
+        form[1] = ("type_text", form[1][1], "Could not type: another window covers the box 'Email'.")       # never more than was done
+        self.assertEqual(tell.report(form, True, False, "Sir"), "Sir, maine Name mein text likh diya, par Email mein text nahi likh paya, uske upar doosri window hai.")
+
+    def test_garbled_speech_and_questions_are_no_instructions(self):
+        self.assertFalse(fast.worth_keeping("क्या याद रखोगे वापस बताओ"))
+        self.assertFalse(fast.worth_keeping("yaad rakhna " + "aur phir wo " * 12))
+        self.assertTrue(fast.worth_keeping("yaad rakhna youtube hamesha firefox mein kholna"))
+
+    def test_an_instruction_that_only_shares_a_common_word_slows_nothing_down(self):
+        from core import memory
+        mine = ["Always click where the action is and open links", "Play songs automatically, do not ask which song", "Search in chrome when I speak", "Open the WhatsApp app in the Firefox tab that is already open, not in the app"]
+        with mock.patch.object(memory, "rules", lambda: mine):
+            for text, name in (("first link par click karo", "click"), ("youtube kholo", "open_app"), ("chrome kholo", "open_app"), ("neeche scroll karo", "scroll"), ("arijit ke gaane chalao", "play_youtube")):
+                self.assertFalse(memory.concerned(text, name), text)
+            self.assertTrue(memory.concerned("whatsapp kholo", "open_app"))
+
+    def test_hinglish_is_said_by_a_hindi_voice(self):
+        for t in ("Sir, maine Claude saamne la diya.", "Ho gaya.", "Delhi.", "Good morning Sir, welcome! Aaj kya karna hai, bataiye."):
+            self.assertFalse(hindi.sounds_english(t), t)
+        for t in ("I could not open it.", "The file is on your desktop.", "What should I write?"):
+            self.assertTrue(hindi.sounds_english(t), t)
+        self.assertEqual(hindi.readable("us file me USB hai"), "उस file में USB hai")
 
     def test_standing_instructions(self):
         from core import memory

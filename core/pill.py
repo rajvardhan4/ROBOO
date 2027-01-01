@@ -183,6 +183,7 @@ class Pill:
         self.light = True                        # the look chosen in the settings
         self.dense = 1.0                         # a Mac counts in points: pixels drawn for each of them
         self._xy = (0, 0)
+        self.text = False                        # write the steps beside the sphere (a switch in the settings)
         self.steps: list[list] = []              # [id, text, "running" | "done" | "warn"] of this request
         self.thinking, self._step_at = "", 0.0
         self.left, self._dx, self._extra = True, 0, (0, 0)       # card on the left; what it adds to the window on each side
@@ -231,6 +232,8 @@ class Pill:
         self.steps, self.thinking, self._step_at = [], thinking, time.time()
 
     def _rows(self, now: float) -> tuple:
+        if not self.text:
+            return ()
         rows = tuple((t, s if s in ("running", "done") else "warn") for _, t, s in self.steps[-ROWS:])
         if self.state in ("THINKING", "PROCESSING"):
             if not rows and self.thinking and now - self._step_at > .35:

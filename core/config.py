@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core import secret
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 
 
 def base_dir() -> Path:
@@ -49,6 +49,8 @@ DEFAULTS: dict = {
     "gmail_password": "",      # a Google app password, not the account's own
     "ical_link": "",           # optional: the calendar's secret address, core/agenda.py
     "dock": "bottom-right",    # where the small window sits (dock.SPOTS, or "x,y")
+    "pill_text": False,        # write the steps beside the small window; otherwise it only speaks
+    "last_open": "",           # the day of the last start, for the greeting
     "mode": "fast",            # low | medium | fast | superfast  (see providers.MODES)
 }
 

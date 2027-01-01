@@ -25,7 +25,7 @@ from typing import Callable
 
 import numpy as np
 
-from core import eleven
+from core import eleven, hindi
 
 VOICES = [
     ("en-IN-PrabhatNeural", "Prabhat - English (India), male"),
@@ -251,6 +251,8 @@ def synthesize(text: str, voice: str, hinglish: bool = False) -> str | None:
     text = clean_for_speech(text)
     if not text:
         return None
+    if hinglish:
+        text = hindi.readable(text)
     own = eleven.say(text, hinglish or bool(HINDI.search(text)), is_female(voice)) if eleven.ready() else None
     if own:
         return base64.b64encode(own).decode()
@@ -265,6 +267,7 @@ def prepare(text: str, voice: str, hinglish: bool = False) -> None:
     """This will probably be said in a moment: begin with its sound now. Only with the free voices."""
     if text and not eleven.ready():
         text = clean_for_speech(text)
+        text = hindi.readable(text) if hinglish else text
         _get_speaker().start(text, _neural(text, voice, hinglish))
 
 
@@ -291,9 +294,13 @@ def warm_voice(voice: str, common: bool = False, hinglish: bool = False) -> None
 
 # ═══ listening ═══
 class _Hearing:
-    """One sentence on its way to the recogniser, piece by piece as it is spoken."""
+    """One sentence on its way to the recogniser, piece by piece as it is spoken. Hinglish is two languages:
+    the recogniser for English gets the names right ("Poki"), the one for Hindi the rest, so both listen
+    and the AI sees what else it may have been."""
+    TWIN = {"en-IN": "hi-IN", "hi-IN": "en-IN"}
 
-    def __init__(self, language: str, sofar: list[bytes]):
+    def __init__(self, language: str, sofar: list[bytes], alone: bool = False):
+        self.twin = None if alone or language not in self.TWIN else _Hearing(self.TWIN[language], sofar, True)
         self.language, self.q = language, queue.Queue()
         self.audio = b""                         # filled in at the end, for a second try
         self.texts: list[str] | None = None      # best first; None = no answer yet
@@ -302,8 +309,18 @@ class _Hearing:
             self.q.put(b)
         threading.Thread(target=self._run, daemon=True, name="hearing").start()
 
+    def put(self, sound: bytes | None) -> None:
+        self.q.put(sound)
+        if self.twin:
+            self.twin.q.put(sound)
+
     def finish(self) -> None:
-        self.q.put(None)
+        self.put(None)
+
+    @property
+    def late(self) -> bool:
+        """The other language has not answered yet."""
+        return bool(self.twin) and self.twin.texts is None and not self.twin.failed
 
     def _run(self) -> None:
         conn = None
@@ -562,7 +579,7 @@ class Listener:
                 self.on_state("LISTENING")
                 continue
             if not asked:
-                hearing.q.put(raw)
+                hearing.put(raw)
                 if silence >= self.PAUSE or total >= self.LONGEST:
                     hearing.audio = b"".join(frames)
                     hearing.finish()
@@ -577,6 +594,9 @@ class Listener:
                 continue
             pieces = done + [hearing]
             ready = all(h.texts is not None or h.failed for h in pieces) and (not who or who.ready.is_set())
+            if ready and silence < self.PAUSE + 4 and getattr(hearing, "late", False) and not (
+                    len(pieces) == 1 and hearing.texts and self.is_quick(hearing.texts[0])):
+                continue                                # a moment for the other language, never more than 0.2 s
             known = who.known if who else True
             if ready and known is not False and not self.taking:
                 best = " ".join(h.texts[0] for h in pieces if h.texts)
@@ -610,8 +630,11 @@ class Listener:
 
     @staticmethod
     def _others(pieces: list[_Hearing], text: str) -> list[str]:
-        """Other readings help with a short, unclear command; with a long text they only cost time."""
-        return pieces[0].texts[1:] if len(pieces) == 1 and len(text) < 80 else []
+        """What else it may have been: first what the other language heard. Further guesses help only with a short command."""
+        twins = [getattr(h, "twin", None) for h in pieces]
+        other = " ".join(t.texts[0] for t in twins if t and t.texts) if all(t and t.texts for t in twins) else ""
+        more = pieces[0].texts[1:] if len(pieces) == 1 and len(text) < 80 else []
+        return ([other] if other and other != text else []) + more
 
     def _deliver(self, pieces: list[_Hearing], pressed: bool, peak: float, known: bool | None = True):
         """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""

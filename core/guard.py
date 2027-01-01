@@ -97,7 +97,7 @@ class Guard:
             first = not self._busy
             if first and time.time() > self._until:
                 self._clear()                    # the first step of a job: what the mouse did before does not count
-            elif first and self._why and time.time() - self._moved_at > 1:
+            elif first and self._why and time.time() - self._moved_at > .3:
                 self._why = ""                   # a movement between two steps, and the hand is off the mouse again
             self._busy += 1
             if first:
@@ -113,6 +113,11 @@ class Guard:
             with self._lock:
                 self._busy -= 1
                 self._until = time.time() + 20
+
+    @property
+    def working(self) -> bool:
+        """ROBOO's hands are on the mouse: whatever else can wait should wait, or the cursor moves in jerks."""
+        return self._busy > 0
 
     def check(self) -> None:
         if self._busy and self._why:

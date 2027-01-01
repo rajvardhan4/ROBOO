@@ -7,8 +7,12 @@ import time
 from core.guard import guard, mouse
 
 
+last: tuple | None = None                        # where ROBOO left the cursor
+
+
 def glide(x: int, y: int, seconds: float | None = None) -> None:
     """Off quickly, arriving softly, slightly curved. Stops when the user moves the mouse (core/guard.py)."""
+    global last
     x0, y0 = mouse()[0]
     dx, dy = x - x0, y - y0
     far = math.hypot(dx, dy)
@@ -20,3 +24,4 @@ def glide(x: int, y: int, seconds: float | None = None) -> None:
         guard.put(round(x0 + dx * s + dy * b), round(y0 + dy * s - dx * b))
         time.sleep(.006)
     guard.put(x, y)
+    last = mouse()[0]
