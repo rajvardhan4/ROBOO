@@ -442,6 +442,7 @@ const NX = {
     $("link").classList.toggle("on", st.configured);
     $("micBtn").classList.toggle("off", !st.mic?.ok);
     this.renderModes();
+    this.tick();
   },
 
   async init() {
@@ -453,6 +454,7 @@ const NX = {
     (st.chat || []).slice(-20).forEach((m) => this.addMsg(m.role, m.text, "", true));
     $("app").classList.add("on");
     this.bindKeys();
+    setInterval(() => HUD.S.paused || this.tick(), 1000);
     HUD.S.paused = !!st.mini;
     this.open = !!st.talking; this.hint();
     if (st.again) return;                              // the page was reloaded: no second greeting
@@ -526,6 +528,16 @@ const NX = {
     $("secs").querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.k === k));
     $("secTitle").textContent = this.SECS[k] || "";
     $("setup").querySelector(".form").scrollTop = 0;
+  },
+
+  /* time, date and a greeting that fits the hour: the same hours as Assistant.welcome() in main.py */
+  tick() {
+    const d = new Date(), h = d.getHours(), c = (this.st && this.st.config) || {};
+    const name = (c.user_name || "").trim(), call = (c.call_me || "").trim();
+    const who = [name && name[0].toUpperCase() + name.slice(1), call.toLowerCase() !== name.toLowerCase() && call].filter(Boolean).join(" ");
+    $("clockTime").textContent = `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+    $("clockDate").textContent = d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    $("clockHello").textContent = `Good ${h >= 4 && h < 12 ? "morning" : h >= 12 && h < 17 ? "afternoon" : "evening"}${who ? ", " + who : ""}`;
   },
 
   openSetup(settings) {

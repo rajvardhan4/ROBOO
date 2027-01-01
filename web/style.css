@@ -32,6 +32,11 @@ button { cursor: pointer; border: 0; background: none; }
 #app.on { opacity: 1; }
 #robot { position: absolute; left: 50%; top: 52px; width: min(100vw, 1100px); height: calc(100vh - 150px); transform: translateX(-50%); }
 
+/* time and date, on the left beside the robot */
+.clock { position: absolute; left: 44px; top: 112px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
+.clock b { font-size: 56px; font-weight: 300; line-height: 1; letter-spacing: -1px; font-variant-numeric: tabular-nums; } .clock span { font-size: 17px; color: var(--soft); } .clock i { font-style: normal; font-size: 17px; font-weight: 600; margin-top: 8px; }
+@media (max-width: 1000px) { .clock { left: 22px; top: 88px; gap: 2px; } .clock b { font-size: 30px; } .clock span, .clock i { font-size: 13px; margin: 0; } }
+
 /* header */
 .topbar, .bar, .side, .icard, .toast, .steps .task { background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); border: 1px solid var(--line); }
 .topbar { position: absolute; z-index: 5; left: 14px; right: 14px; top: 12px; height: 54px; padding: 0 8px 0 14px; border-radius: 18px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; }

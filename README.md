@@ -83,7 +83,7 @@ click something underneath.
 ROBOO moves the mouse smoothly, so you can see where it goes. While you talk to it or it works, it keeps watching the screen on your PC, so it
 knows what is there before you finish the sentence. A picture goes to the AI only when it is needed.
 
-The first time it opens on a day, ROBOO says good morning, good afternoon or good evening and asks what to do today; later that day it only says welcome. It listens at once, without its name. The chat starts empty, but it
+The opening screen shows the time, the date and a greeting that fits the hour. The first time it opens on a day, ROBOO says good morning, good afternoon or good evening and asks what to do today; later that day it only says welcome. It listens at once, without its name. The chat starts empty, but it
 still knows what you talked about before; if it was closed in the middle of a job, it offers to finish it.
 
 "Khud ko band karo" or "band ho jao" closes ROBOO ("band karo" alone only stops what it is doing).
