@@ -365,7 +365,7 @@ class Listener:
         self._q: queue.Queue = queue.Queue()
         self._stream = None
         self._armed_at = 0.0
-        self.top = 300.0         # how loud this user is on this microphone (learned from what was understood)
+        self.top = self.SOFT     # how loud this user is, for talking over ROBOO (learned from what was understood)
 
     def _louder(self, x: np.ndarray, top: float) -> bytes:
         """Many laptops have the microphone turned down in Windows: lift a soft voice for the recogniser."""
@@ -448,6 +448,7 @@ class Listener:
     PIECE = 70           # 3.5 s: from here on a pause closes the piece, so that it is never sent twice
     LONGEST_PIECE = 260  # 13 s, about what the recogniser takes at once
     LONGEST = 1800       # 90 s
+    SOFT = 300.0         # anything softer is lifted as if it were this loud
 
     def _loop(self):
         floor, loud, silence, peak = 12.0, 0, 0, 0.0
@@ -467,9 +468,10 @@ class Listener:
                 continue
             x = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
             rms = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
-            top = max(self.top, peak if frames else rms)
+            # Only this sentence counts: after one loud one, a soft one must be heard just as well.
+            top = max(self.SOFT, rms, peak if frames else 0)
             raw, level = self._louder(x, top), min(1.0, rms * max(1.0, min(12.0, 2500 / top)) / 4000.0)
-            low = min(90.0, max(30.0, self.top * .12))       # softer than this is not speech
+            low = 36.0                                       # softer than this is not speech
             recent = (recent + [rms])[-30:]
             if (abs(level - last_level) > 0.01 or level > 0.02) and time.time() - last_sent > .09:
                 self.on_level(0.0 if self.paused else level)

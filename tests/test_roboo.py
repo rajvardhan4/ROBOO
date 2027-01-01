@@ -412,6 +412,33 @@ class Hearing(unittest.TestCase):
         self.assertLessEqual(np.frombuffer(lis._louder(np.full(800, 9000, np.float32), 9000), np.int16).max(), 9000)
         self.assertEqual(self._hear([0] * 9 + [1] * 12 + [0] * 24, [["chrome kholo"]], .013)[0], ["chrome kholo"])      # rms 55
 
+    def test_one_loud_sentence_does_not_make_it_deaf_for_soft_ones(self):
+        import numpy as np
+        from core import voice
+        sent = []
+
+        class Fake:
+            def __init__(self, language, sofar):
+                self.texts, self.failed, self.audio = None, False, b""
+                sent.append(list(sofar))
+                self.q = mock.Mock(put=sent[-1].append)
+
+            def finish(self):
+                self.texts = ["chrome kholo"]
+
+        got, twice = [], threading.Event()
+        lis = voice.Listener(lambda v: None, lambda t, p, o: (got.append(t), len(got) == 2 and twice.set()), lambda s: None, lambda m: None)
+        lis.auto = True
+        wave = np.sin(np.arange(voice.BLOCK) * .3) * 8000
+        with mock.patch.object(voice, "_Hearing", Fake):
+            threading.Thread(target=lis._loop, daemon=True).start()
+            for k in (1, .01):                                  # very loud, then rms 57
+                for on in [0] * 12 + [1] * 12 + [0] * 24:
+                    lis._q.put((wave * k * on).astype(np.int16).tobytes())
+                time.sleep(.4)
+            self.assertTrue(twice.wait(2), got)
+        self.assertGreater(max(np.frombuffer(b, np.int16).max() for b in sent[-1]), 500)        # and it was lifted
+
     def test_a_click_is_not_speech(self):
         self.assertEqual(self._hear(([0] * 9 + [1]) * 3 + [0] * 12, [["x"]]), ([], 0))
 

@@ -1205,7 +1205,7 @@ class Api:
             threading.Thread(target=self._start_mic, daemon=True).start()
         elif again:
             self.push({"type": "ear"})
-        return {**self.get_state(), "again": again, "mini": bool(a.dock and a.dock.mini)}
+        return {**self.get_state(), "again": again, "mini": bool(a.dock and a.dock.mini), "talking": a._talking()}
 
     def _start_dock(self):
         a, cfg = self._assistant, config.load()
@@ -1418,6 +1418,7 @@ class Api:
             self._assistant.state("IDLE")
         else:
             l.arm()
+            self._assistant._talk(True)          # pressed: no name needed for a while
             self._assistant.warm()
         return {"ok": True, "armed": l.armed}
 

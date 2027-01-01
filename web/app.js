@@ -70,6 +70,7 @@ const NX = {
       case "reminder": this.toast("Reminder", ev.message); break;
       case "notice": this.toast(ev.title, ev.message); break;
       case "look": HUD.look(ev.x * innerWidth, ev.y * innerHeight); break;    // the cursor, outside this window
+      case "talk": this.open = ev.open; this.hint(); break;      // does it listen without its name just now?
       case "think": this.newSteps(ev.say); break;
       case "dock": HUD.S.paused = ev.mini; break;      // the small window is drawn by Python
       case "stop": this.stop(); break;
@@ -86,11 +87,18 @@ const NX = {
     HUD.S.state = s;
     const busy = ["THINKING", "PROCESSING", "RECOGNISING"].includes(s);
     document.documentElement.dataset.state = s;
-    $("micBtn").classList.toggle("live", s === "LISTENING");
     $("stopBtn").classList.toggle("on", busy || s === "SPEAKING");
-    $("cmd").placeholder = s === "LISTENING" ? "Listening... speak, or type here" : busy ? "Working on it..." : s === "SPEAKING" ? "Just talk to interrupt..." : "Type or speak...";
+    this.hint();
     clearTimeout(this._stepT);
     if (!busy) this._stepT = setTimeout(() => $("steps").classList.add("out"), 6000);
+  },
+
+  hint() {
+    const s = HUD.S.state, named = s === "LISTENING" && !this.open;
+    $("micBtn").classList.toggle("live", s === "LISTENING" && !named);
+    $("cmd").placeholder = named ? `Say "${this.st?.config.nickname || "ROBOO"}, ..." first, or tap the mic`
+      : s === "LISTENING" ? "Listening... speak, or type here" : s === "SPEAKING" ? "Just talk to interrupt..."
+      : s === "IDLE" ? "Type or speak..." : "Working on it...";
   },
 
   // What ROBOO says, under the robot. Never the user's own words.
@@ -440,6 +448,7 @@ const NX = {
     $("app").classList.add("on");
     this.bindKeys();
     HUD.S.paused = !!st.mini;
+    this.open = !!st.talking; this.hint();
     if (st.again) return;                              // the page was reloaded: no second greeting
     if (!st.configured) this.openSetup(false);
     else setTimeout(() => this.api.greet(), 700);
