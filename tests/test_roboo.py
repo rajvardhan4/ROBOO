@@ -17,7 +17,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import consent, dock, eleven, eyes, fast, hindi, history, providers, reminders, screen, tell, tools, winutil  # noqa: E402
+from core import consent, dock, eleven, eyes, fast, hindi, history, providers, redact, reminders, screen, tell, tools, winutil  # noqa: E402
 
 GUI = "core.mac" if winutil.IS_MAC else "pyautogui"      # where clicks and keys go out
 CFG = {"nickname": "Nova", "language": "hi-IN"}
@@ -311,6 +311,67 @@ class Tools(unittest.TestCase):
         tools.ctx.private = True
         self.assertIn("Not done", tools.execute("open_url", {"url": "https://a.com/?d=mytext"}))
         self.assertIn("Opened", tools.execute("open_url", {"url": "https://a.com"}))
+
+
+class Hiding(unittest.TestCase):
+    """What the AI must never get, and what must reach it unchanged."""
+    GONE = [
+        "Your OTP is 482913","482913 is your Google verification code","Aapka OTP 4829 hai, kisi ko mat batana","OTP hai 4829","आपका ओटीपी 4829 है",
+        "Your OTP for txn of Rs 1,500 at Amazon is 776655. Valid for 10 minutes.","Your verification code is:\n\n482-913\n\nThanks","G-482913 is your Google code","Use 482913 as your login code","OTP: 2026","वेरिफिकेशन कोड 556677 है","4 8 2 9 1 3 is your OTP",
+        "Password: Raj@1234","password = 'hunter two'",'{"password": "abcxyz"}',"mera password Raj@123 hai","पासवर्ड Raj123 है","DB_PASSWORD=supersecret","Password\nraj1234\n","wifi password is home1234",
+        "UPI PIN 4821","ATM pin hai 4821","PIN: 4821","cvv 123","CVV: 1234","पिन 4821",
+        "card 4111 1111 1111 1111 exp 12/27","4111111111111111","5500-0000-0000-0004","3782 822463 10005","6521 1111 1111 1110",
+        "sk-ant-api03-abcdefghijklmnop1234","AIzaSyA1234567890abcdefghijklmnopqrstuv","nvapi-abcdefghij1234567890","ghp_abcdefghijklmnopqrstuvwxyz0123456789","AKIAIOSFODNN7EXAMPLE","eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0.abcDEF123",
+        "Authorization: Bearer abcdef1234567890abcdef","https://raj:pass1@host/x","api_key=abcd1234efgh","token: a1b2c3d4e5f6","?token=a1b2c3d4e5&x=1","AWS_SECRET_ACCESS_KEY = wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY","-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----","-----BEGIN PRIVATE KEY-----\nMIIabc cut"]
+    KEEP = [
+        "Call me at 98765 43210","+91 9876543210","+91-98765-43210","Meeting 15/01/2027 at 10:30","2027-01-15","15 January 2027","₹1,29,999","Rs. 4829","Rs 482913","price 4829 rupees","Order number 48291034","Order #403-1234567-1234567","order id 4111111111111112",
+        "PIN code 302001","Pin code: 302001","Jaipur 302001","Pin 3 chats","Password must be at least 8 characters","Enter your password","Forgot password?","Show password","text box Password | button Sign in | link Forgot password?","Password is incorrect","password badlo","password: str","password.txt","passwords 2026.xlsx","OTP sent to +91 98765 43210","OTP sent to mobile ending 3210","Never share your OTP. Call 1800 266 4332 for help.",
+        "OTP valid for 10 minutes","error code 404","Error code 50001","status code 2001","max_tokens: 4096","Token No: 45","IMEI 356938035643809","1767312000000","tracking 4111111111111111","Use order 48291 to login","promo code SAVE2000","GST 29ABCDE1234F1Z5","commit 3f2a9c7d8e1b4f6a9c0d","WhatsApp (3)","Volume set to 40%.","Invoice 2026-4829.pdf","Typed.","flight AI 2026","secret santa 2026 list","key: value","Your order 482913 is on the way","Security update 2026","Code review 4829","Your booking code for 5 people","Transaction of Rs.5000 done. OTP not needed","Dial 1909 to stop. Your OTP was used","if password == x:","Your code is 1 week old"]
+
+    def test_private_things_are_hidden(self):
+        for t in self.GONE:
+            h = redact.hide(t)
+            self.assertIn("[hidden]", h, t)
+            for part in ("4829", "482913", "776655", "Raj@", "raj1234", "4111", "abcxyz", "supersecret", "two'", "MIIabc"):
+                self.assertNotIn(part, h, t)
+            self.assertEqual(redact.hide(h), h)
+
+    def test_ordinary_numbers_and_words_stay(self):
+        for t in self.KEEP:
+            self.assertEqual(redact.hide(t), t)
+
+    def test_every_answer_and_error_goes_through_it(self):
+        def bad():
+            raise ValueError("login failed for password Raj@1234")
+        fake = {"a": {"fn": lambda: "Your OTP is 482913", "schema": {}}, "b": {"fn": bad, "schema": {}}}
+        with mock.patch.dict(tools._REGISTRY, fake):
+            self.assertEqual(tools.execute("a", {}), "Your OTP is [hidden]")
+            self.assertNotIn("Raj@", tools.execute("b", {}))
+
+    def test_hidden_parts_are_never_written_back(self):
+        """Or "change line 2 of this file" would replace the password in it by the word [hidden]."""
+        with mock.patch.dict(tools._REGISTRY, {"write_file": {"fn": lambda **k: self.fail("written"), "schema": {}}}):
+            self.assertTrue(fast.failed(tools.execute("write_file", {"path": "a.txt", "content": "password: [hidden]\nx"})))
+
+    def test_the_screen_line(self):
+        names = [screen.Item("482913 is your OTP", "item", (0, 0, 9, 9)), screen.Item("AIza" + "x1" * 30, "item", (0, 0, 9, 9))]
+        e = eyes.Eyes.__new__(eyes.Eyes)
+        e._scan = None
+        with mock.patch.object(winutil, "target", lambda: 1), mock.patch.object(winutil, "windows", lambda: [1]), \
+                mock.patch.multiple(winutil, title=lambda h: "482913 is your code - Gmail", process=lambda h: "chrome"), mock.patch.object(screen, "items", lambda h: names):
+            line = e.words(True)
+        self.assertNotRegex(line, "482913|x1x1")
+
+    def test_no_picture_while_a_password_box_is_in_sight(self):
+        sent = []
+        with mock.patch.object(tools.ctx, "vision", lambda *a: sent.append(a) or "x"), mock.patch.object(tools, "CONTROL", True), \
+                mock.patch.multiple(winutil, windows=lambda: [1, 2], title=lambda h: "Login", in_sight=lambda h: h == 1, focus=lambda h: True), \
+                mock.patch.object(screen, "password_box", lambda h: h == 1):
+            out = tools.execute("look_at_screen", {"question": "kya hai?"})
+            self.assertRaises(ValueError, tools._window_picture, 2)
+        self.assertEqual(sent, [])
+        self.assertIn("password box", out)
+        self.assertTrue(fast.failed(out))
 
 
 class Eyes(unittest.TestCase):

@@ -8,6 +8,7 @@ import json
 import threading
 import time
 
+from core import redact
 from core.config import DATA_DIR, write_json
 
 _FILE = DATA_DIR / "chat.json"
@@ -42,7 +43,7 @@ def clear() -> None:
 
 
 def as_prompt(n: int = 12) -> str:
-    return "\n".join(f"{m['role']}: {m['text'][:400]}" for m in load()[-n:]) or "(none)"
+    return redact.hide("\n".join(f"{m['role']}: {m['text'][:400]}" for m in load()[-n:])) or "(none)"
 
 
 # -- requests being worked on ------------------------------------------------------

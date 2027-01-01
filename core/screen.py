@@ -77,6 +77,24 @@ def focused() -> tuple[str, bool]:
         return "", False
 
 
+def password_box(hwnd) -> bool:
+    """Is a password box visible in this window? When the window does not say, yes: nothing is sent on a guess."""
+    from core import winutil
+    try:
+        mod, ui = _uia()
+        req = ui.CreateCacheRequest()
+        req.AddProperty(_RECT)
+        found = ui.ElementFromHandle(hwnd).FindAllBuildCache(mod.TreeScope_Descendants, ui.CreateAndCondition(
+            ui.CreatePropertyCondition(_PASSWORD, True), ui.CreatePropertyCondition(30022, False)), req)
+        for i in range(found.Length):
+            r = found.GetElement(i).CachedBoundingRectangle
+            if any(winutil.shows(hwnd, r.left + (r.right - r.left) * n // 8, (r.top + r.bottom) // 2) for n in range(1, 8)):
+                return True
+        return False
+    except Exception:
+        return bool(winutil.title(hwnd))         # closed meanwhile: then there is nothing to see
+
+
 def _norm(s: str) -> str:
     return re.sub(r"[^\w\s]", " ", s.lower()).strip()
 
@@ -131,7 +149,7 @@ def focused_text() -> str | None:
 
 if sys.platform == "darwin":                     # the same questions, answered by the Mac's Accessibility interface
     from core import mac
-    from core.mac import focused, focused_text, show_tab, tabs  # noqa: F401
+    from core.mac import focused, focused_text, password_box, show_tab, tabs  # noqa: F401
 
     def items(hwnd) -> list[Item]:
         return [Item(*i) for i in mac.items(hwnd)]

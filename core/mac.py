@@ -328,6 +328,14 @@ def items(h) -> list[tuple]:
     return out
 
 
+_secure: dict = {}                               # window -> was there a password box in it when it was last read
+
+
+def password_box(h) -> bool:
+    _read(h)
+    return _secure.get(h, False)
+
+
 def _read(h) -> tuple[list[tuple], bool]:
     pid, root = _pid(h), _element(h)
     if root is None:
@@ -335,6 +343,7 @@ def _read(h) -> tuple[list[tuple], bool]:
     app = AX.AXUIElementCreateApplication(pid)
     _wake(pid, app)
     out, seen, end, pages = [], set(), time.time() + 1.5, [0, 0]     # web pages, and how many have content
+    secure = []                                  # password boxes
 
     def walk(e, clip, page: bool, depth: int, row: bool = False) -> str:
         """Notes what can be pressed below `e`. Returns the first text in it, which names a row or a link."""
@@ -354,6 +363,7 @@ def _read(h) -> tuple[list[tuple], bool]:
         if role == "AXWebArea":
             pages[0] += 1
             pages[1] += bool(_children(a))
+        secure.append(role) if a.get("AXSubrole") == "AXSecureTextField" else None
         name = _text(a.get("AXTitle")) or _text(a.get("AXDescription"))
         below = ""
         for c in _children(a):
@@ -381,6 +391,7 @@ def _read(h) -> tuple[list[tuple], bool]:
         return name or below or (_text(a.get("AXValue")) if role in ("AXStaticText", "AXTextField", "AXHeading") else "")
 
     walk(root, box(h), False, 0)
+    _secure[h] = bool(secure)
     bar = _get(app, "AXMenuBar")
     if bar is not None:
         walk(bar, (0, 0, 100000, 100000), False, 0)

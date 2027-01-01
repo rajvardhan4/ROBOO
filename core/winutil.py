@@ -140,6 +140,22 @@ def is_at(hwnd, x: int, y: int) -> bool:
     return False
 
 
+def shows(hwnd, x: int, y: int) -> bool:
+    """Is this window what one sees at x, y? ROBOO's own window does not count, pictures leave it out."""
+    h = _u.WindowFromPoint(wintypes.POINT(x, y))
+    return bool(h) and (_u.GetAncestor(h, 2) == hwnd or is_ours(h))
+
+
+def in_sight(hwnd) -> bool:
+    """Can any part of this window be seen, or is it minimised or covered by others?"""
+    if IS_MAC:
+        return True                              # only windows on the screen are listed there
+    if _u.IsIconic(hwnd):
+        return False
+    l, t, r, b = box(hwnd)
+    return any(shows(hwnd, l + (r - l) * (2 * i + 1) // 24, t + (b - t) * (2 * j + 1) // 24) for i in range(12) for j in range(12))
+
+
 def set_icon(hwnd, ico: Path) -> None:
     """Show ROBOO's icon in the taskbar and Alt+Tab instead of Python's."""
     if not (IS_WIN and hwnd and ico.is_file()):

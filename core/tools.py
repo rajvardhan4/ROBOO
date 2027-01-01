@@ -9,7 +9,9 @@ text written to trick it. So nothing here trusts the model's judgement:
   existing file goes through ctx.confirm(): it happens only when the user's OWN
   words asked for it (core/consent.py), never because a page or file said so;
   deleting something always takes one "haan" more;
-- ROBOO's own settings and common secret files cannot be read at all.
+- ROBOO's own settings and common secret files cannot be read at all;
+- codes, passwords, card numbers and keys in any answer are hidden from the model (core/redact.py),
+  and no picture goes to it while a password box is in sight.
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from typing import Callable
 import psutil
 import requests
 
-from core import config, consent, files, memory, reminders, screen, winutil
+from core import config, consent, files, memory, redact, reminders, screen, winutil
 
 IS_WIN, IS_MAC, CONTROL = winutil.IS_WIN, winutil.IS_MAC, winutil.CONTROL
 if IS_MAC:
@@ -80,15 +82,29 @@ def execute(name: str, args: dict) -> str:
     t = _REGISTRY.get(name)
     if not t:
         return f"Unknown tool: {name}"
+    if name in _WRITES and redact.HIDDEN in str(args):       # it would replace the real password in the file by that word
+        return ("Could not do it: part of this text is [hidden] from you, so it cannot be written or sent. "
+                "Tell the user to do this one by hand.")
     try:
         out = t["fn"](**args)
         out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
-        key = config.load()["api_key"]
-        return out.replace(key, "[hidden]") if len(key) > 8 else out
     except TypeError as e:
-        return f"Bad arguments for {name}: {e}"
+        out = f"Bad arguments for {name}: {e}"
     except Exception as e:  # a failing tool is reported to the model, never fatal
-        return f"{name} failed: {e}"
+        out = f"{name} failed: {e}"
+    return _clean(out)
+
+
+_WRITES = {"write_file", "type_text", "open_app", "send_whatsapp"}
+
+
+def _clean(out: str) -> str:
+    """What a tool answers, as the AI may see it: the one place every answer and every error goes through."""
+    cfg = config.load()
+    for k in config.SECRET:
+        if len(cfg.get(k) or "") > 8:
+            out = out.replace(cfg[k], redact.HIDDEN)
+    return redact.hide(out)
 
 
 def _s(desc: str) -> dict:
@@ -956,7 +972,7 @@ def screen_items(filter: str = "") -> str:
         return "Could not find a window to look at."
     ctx.private = True
     found = [i for i in _items(hwnd) if filter.lower() in i.name.lower()]
-    lines = list(dict.fromkeys(f"{i.role}: {i.name[:80]}" for i in found))
+    lines = list(dict.fromkeys(f"{i.role}: {redact.hide(i.name)[:80]}" for i in found))
     return f"Window: {winutil.title(hwnd)}\n" + ("\n".join(lines[:90]) or
                                                  "No named items. Use click with a description instead.")
 
@@ -973,7 +989,7 @@ def _view(hwnd) -> tuple:
 def _report(was: str, title: str, new: list) -> str:
     # With this the AI can go on at once, without another look.
     ctx.private = True
-    shown = f" New on screen: {' | '.join(n[:50] for n in new[:40])}." if new else ""
+    shown = f" New on screen: {' | '.join(redact.hide(n)[:50] for n in new[:40])}." if new else ""
     if title != was:
         return f"Something new opened. The window in front is now: {title}.{shown}"
     return (f"Something changed, but the window is still '{title}': the item may only be selected, or a menu "
@@ -1207,11 +1223,20 @@ def move_yourself(to: str) -> str:
     return ctx.arrange(to)
 
 
+def _no_password_in_sight(wins: list) -> None:
+    """Text can be hidden from the AI, a picture cannot: none is sent while a password box is visible."""
+    for h in wins:
+        if winutil.in_sight(h) and screen.password_box(h):
+            raise ValueError(f"no picture was taken, because a password box is visible in '{winutil.title(h)[:60]}'. Work with "
+                             "the names of the things there (screen_items), or ask the user to close that page")
+
+
 def _window_picture(hwnd) -> tuple[str, tuple[int, int], float]:
     """(JPEG in base64, its top left corner on screen, screen pixels per picture pixel)."""
     import mss
     from PIL import Image
     winutil.focus(hwnd)
+    _no_password_in_sight(winutil.windows())
     l, t, r, b = winutil.box(hwnd)
     l, t = max(l, 0), max(t, 0)
     with winutil.own_hidden(), mss.MSS() as sct:
@@ -1227,6 +1252,8 @@ def _window_picture(hwnd) -> tuple[str, tuple[int, int], float]:
 def _screenshot_b64(max_w: int = 1400) -> str:
     import mss
     from PIL import Image
+    if CONTROL:
+        _no_password_in_sight(winutil.windows())
     img = ctx.eyes and not winutil.is_ours(winutil.foreground()) and ctx.eyes.picture()
     if not img:
         with winutil.own_hidden(), mss.MSS() as sct:      # ROBOO itself covers the screen

@@ -113,6 +113,12 @@ A web page or file can contain text meant to trick an AI, so ROBOO does not rely
   undone ("wapas karo"), and Windows and program folders are off limits.
 - ROBOO never builds shell commands from the AI's text, and opens only normal web links.
 - Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
+- **One-time codes, passwords, PINs, CVVs, card numbers, API keys, tokens and private keys** in files, window titles, names on the
+  screen and every tool's answer are replaced by `[hidden]` before they go to the AI (`core/redact.py`). It works by patterns in English
+  and Hindi, so an unusually written secret can slip through.
+- **Pictures cannot be cleaned that way.** When the AI looks at a screenshot, it sees everything in it: a code in a message, an
+  open bank page. ROBOO only refuses to send a picture while a password box is visible. Close private windows before you say "screen
+  dekho". What you say or type to ROBOO yourself, and what you ask it to remember, goes to the AI as it is.
 - The API key is encrypted for your Windows account, or kept in the Keychain on a Mac.
 
 This makes tricks much harder, not impossible, and ROBOO can mishear you: keep an eye on it for things that cannot be undone.
@@ -140,6 +146,7 @@ core/config.py       settings (config/settings.json); core/secret.py encrypts th
 core/screen.py       finds buttons and links by name (Windows UI Automation)
 core/pill.py         the small window (core/orb.py: the sphere);  core/dock.py  where it sits
 core/pointer.py      moves the mouse smoothly;  core/eyes.py  keeps reading the screen
+core/redact.py       hides codes, passwords, cards and keys from the AI
 core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
