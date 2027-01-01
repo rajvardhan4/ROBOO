@@ -26,7 +26,7 @@ MAC = sys.platform == "darwin"
 # balloons from ~100 MB to 850 MB, so they are cut out explicitly.
 EXCLUDE = ["torch", "torchvision", "torchaudio", "cv2", "scipy", "transformers",
            "matplotlib", "huggingface_hub", "hf_xet", "tokenizers", "sklearn", "pandas",
-           "IPython", "jupyter", "notebook", "sympy", "onnxruntime", "tensorflow",
+           "IPython", "jupyter", "notebook", "sympy", "tensorflow",
            "keras", "pocketsphinx", "PyQt5", "PyQt6", "PySide2", "PySide6", "tkinter",
            "test"]
 

@@ -726,6 +726,12 @@ def secret(ref: str) -> str:
     return _keys.get(ref, "")
 
 
+def drop_secret(ref: str) -> None:
+    _keys.pop(ref, None)
+    if re.fullmatch(r"keychain:[0-9a-f]{32}", ref):
+        _security(f"delete-generic-password -s ROBOO -a {ref[9:]}")
+
+
 # ── ROBOO's own windows ──────────────────────────────────────────────────────
 def fill_screen(window) -> None:
     on_main(lambda: window.setFrame_display_(AppKit.NSScreen.mainScreen().visibleFrame(), True))

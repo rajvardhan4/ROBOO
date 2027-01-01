@@ -62,7 +62,7 @@ import psutil
 import webview
 
 from core import (config, consent, dock, eleven, eyes, fast, hindi, history, memory, pointer, providers, reminders, tell, tools,
-                  voice, winutil)
+                  voice, voiceid, winutil)
 from core.config import RES_DIR
 from core.guard import Stopped, guard
 
@@ -271,6 +271,7 @@ class Turn:
         self.begun = False                     # something was said or done: too late to take it back
         self.merged = False                    # the user went on talking: it is part of the next turn
         self.cut = False                       # the user talked over the answer
+        self.known: bool | None = True         # None: the voice was too short to be recognised as the user's
         self.taken = ""                        # the user took over: "mouse" or "esc"
         self.unopened = 0.0                    # when something failed to open
         self.fresh = False                     # first words of a new conversation
@@ -324,6 +325,7 @@ class Assistant:
         self._jobs: queue.Queue = queue.Queue()
         self._said = ""                            # the user's own words that count for what is done now
         self._offers: dict[tuple, float] = {}      # what a "haan" would allow, and since when
+        self._weighty: set = set()               # those of them that delete, send or pay
         self._allowed: set[tuple] = set()
         self._did = ""                             # what the last turn did, if it only did something
         self._early: Turn | None = None            # started during a pause, waiting to hear that it was the end
@@ -352,6 +354,7 @@ class Assistant:
         self.listener = voice.Listener(self._on_level, self._on_heard, self._on_mic_state,
                                        lambda m: self.emit("notice", {"title": "SPEECH", "message": m}),
                                        self._on_speech, self._is_quick, self._on_early, self._on_nothing)
+        self.listener.on_other = lambda: self.emit("other_voice")
         threading.Thread(target=self._worker, daemon=True, name="brain").start()
 
     # -- plumbing --------------------------------------------------------
@@ -709,6 +712,7 @@ class Assistant:
         self._catalog = None
         self.listener.language = self.cfg.get("language", "en-IN")
         self.listener.auto = bool(self.cfg.get("auto_listen"))
+        self.use_voice_id()
         eleven.use(self.cfg)
         eleven.on_problem = lambda m: self.emit("notice", {"title": "ELEVENLABS", "message": m})
         self.pill_prefs()
@@ -716,6 +720,41 @@ class Assistant:
         self._limited = 0.0                      # the AI's limit per minute was reached: until then
         self.warm()
         self.warm_voice(common=True)
+
+    def use_voice_id(self) -> None:
+        """Once the user has taught their voice, only that voice counts."""
+        if not voiceid.known():
+            self.listener.owner = None
+            return
+        there, owner = threading.Event(), []
+
+        def load():
+            try:
+                owner.append(voiceid.Owner())
+            except Exception as e:
+                print(f"[Voice ID] not ready: {type(e).__name__}", flush=True)
+                self.emit("notice", {"title": "VOICE ID", "message": str(e) if isinstance(e, voiceid.Problem) else "Awaaz ki pehchan nahi chal rahi."})
+            there.set()
+
+        def check(audio: bytes, strict: bool) -> bool | None:
+            there.wait(5)
+            return owner[0].check(audio, strict) if owner else None
+        self.listener.owner = check
+        threading.Thread(target=load, daemon=True).start()
+
+    def take_sentence(self) -> bytes:
+        """The next sentence, for the voice ID only."""
+        if not self.listener.ok:
+            raise voiceid.Problem("Microphone nahi mila.")
+        got = self.listener.taking = queue.Queue()
+        self.listener.deaf_until = time.time() + .3
+        self.listener.arm(by_hand=True)
+        try:
+            return got.get(timeout=20)
+        except queue.Empty:
+            raise voiceid.Problem("Kuch sunai nahi diya. Mic check karke dobara try karo.") from None
+        finally:
+            self.listener.taking = None
 
     def warm_voice(self, common: bool = False) -> None:
         if self.cfg.get("voice_enabled", True):
@@ -725,11 +764,13 @@ class Assistant:
     def confirm(self, title: str, detail: str) -> bool:
         """May this be done? Yes when the user asked for it; deleting takes a "haan" as well.
         Nothing is shown or asked here: the AI asks."""
-        what = consent.offer(title, detail)
-        if what in self._allowed or (not consent.deletes(title, detail)
+        what, weighty = consent.offer(title, detail), consent.weighty(title, detail)
+        if what in self._allowed or (not consent.deletes(title, detail) and not (tools.ctx.unsure and weighty)
                                      and consent.asked_for(title, detail, self._said)):
             return True
         self._offers[what] = time.time()
+        if weighty:
+            self._weighty.add(what)
         print(f"[consent] needs a yes: {title}", flush=True)
         return False
 
@@ -737,7 +778,9 @@ class Assistant:
         """What the user has said counts for this turn; so does the request that a question
         from ROBOO was about ("mummy ko message karo" - "kya likhun?" - "hay")."""
         now = time.time()
-        self._allowed = {w for w, at in self._offers.items() if now - at < 120} if consent.yes(turn.text) else set()
+        tools.ctx.unsure = turn.known is None
+        self._allowed = {w for w, at in self._offers.items() if now - at < 120 and (turn.known or w not in self._weighty)
+                         } if consent.yes(turn.text) else set()
         last = history.session()[-1:]
         asked = last and last[0]["role"] == "assistant" and "?" in last[0]["text"] and not turn.fresh
         self._said = (f"{self._said} {turn.text}" if asked else turn.text)[-600:]
@@ -782,7 +825,12 @@ class Assistant:
             return text, "voice"
         return (text, "open") if self._talking() else None
 
-    def _on_early(self, text: str, pressed: bool, others: list) -> None:
+    def _too_short(self, text: str, known: bool | None) -> bool:
+        """A bare "haan" from a voice that could be anybody's, to the question whether to delete or send something."""
+        return known is None and consent.yes(text) and any(
+            time.time() - at < 120 and w in self._weighty for w, at in self._offers.items())
+
+    def _on_early(self, text: str, pressed: bool, others: list, known: bool | None = True) -> None:
         """A pause, perhaps the end: let the AI start thinking. Nothing is said or done before
         the sentence is really over (`gate`), and if the user goes on, this is thrown away."""
         dropped = self._drop_early()
@@ -791,7 +839,7 @@ class Assistant:
             return                               # the AI has a limit per minute: ask only once it is certain
         if self.barged or (self.busy and not dropped) or not config.is_configured(self.cfg) or (
                 not pressed and self._own_echo(text)) or fast.sleep_command(text, nick) or fast.mode_command(text) \
-                or fast.quit_command(text, nick):
+                or fast.quit_command(text, nick) or self._too_short(text, known):
             return
         mine = self._for_me(text, pressed, others)
         if not mine or not mine[0]:
@@ -799,6 +847,7 @@ class Assistant:
         self.warm_voice()
         turn = self._early = Turn(mine[0], mine[1], others)
         turn.gate, turn.raw, turn.fresh = threading.Event(), text, self._fresh or not self._talking()
+        turn.known = known
         self._jobs.put(turn)
 
     def _drop_early(self) -> bool:
@@ -889,7 +938,7 @@ class Assistant:
         t = key(text)
         return len(t) > 5 and any(difflib.SequenceMatcher(None, t, key(s)).ratio() > .75 or t in key(s) for s in self.said)
 
-    def _on_heard(self, text: str, pressed: bool, others: list | tuple = ()) -> None:
+    def _on_heard(self, text: str, pressed: bool, others: list | tuple = (), known: bool | None = True) -> None:
         nick = self.cfg.get("nickname") or "Roboo"
         self.emit("ear_min", {"min": round(max(.004, self.listener.top * .3 / 32768), 4)})
         if self.barged:
@@ -901,7 +950,7 @@ class Assistant:
             if fast.stop_command(text, nick) or fast.sleep_command(text, nick):
                 return self.stop() if self.busy else self._on_mic_state("LISTENING" if self.listener.auto else "IDLE")
         early = self._early
-        if early and early.raw == text and not early.cancelled.is_set():
+        if early and early.raw == text and early.known == known and not early.cancelled.is_set():
             self._early = None                   # it was the end: what the AI has so far may come out
             if early.voice:
                 self._talk(True)
@@ -933,8 +982,14 @@ class Assistant:
         if self.busy and fast.halt(text):
             self.stop()
             return
+        if self._too_short(text, known):
+            self.emit("chat", {"role": "user", "text": text, "source": "voice"})
+            return self.say("Itni chhoti awaaz se pakka nahi hua ki aap hi ho. Poora bolo, jaise \"haan, ye kaam kar do\", ya type kar do.")
+        before = self._turn
         whole = self._continues(text)
-        self.submit(whole, source=source, others=others if whole == text == raw else ())
+        if whole != text and before and not before.known:
+            known = None
+        self.submit(whole, source=source, others=others if whole == text == raw else (), known=known)
 
     def remind(self, message: str, late: bool) -> None:
         self.emit("reminder", {"message": message})
@@ -953,7 +1008,7 @@ class Assistant:
         speech.end()
 
     # -- the turn ------------------------------------------------------------
-    def submit(self, text: str, source: str = "text", others: list | tuple = ()) -> None:
+    def submit(self, text: str, source: str = "text", others: list | tuple = (), known: bool | None = True) -> None:
         text, nick = (text or "").strip(), self.cfg.get("nickname", "")
         if not text:
             return
@@ -978,6 +1033,7 @@ class Assistant:
             self.emit("notice", {"title": "NEXT", "message": "Iske baad karti hoon." if voice.is_female(
                 self.cfg.get("voice", "")) else "Iske baad karta hoon."})
         new = Turn(text, source, others)
+        new.known = known
         new.fresh, self._fresh = self._fresh, False
         history.begin(new.id, text, new.open)
         self._jobs.put(new)
@@ -1329,6 +1385,7 @@ class Api:
         return {
             "configured": config.is_configured(cfg),
             "config": {**cfg, **{k: "" for k in config.SECRET}, "has_key": bool(key), "has_eleven": bool(cfg.get("eleven_key")),
+                       "voice_id": voiceid.known(),
                        "key_hint": (key[:6] + "..." + key[-4:]) if len(key) > 12 else ""},
             "presets": {k: {"label": v["label"], "base": v["base"], "model": v["model"]}
                         for k, v in providers.PRESETS.items()},
@@ -1371,6 +1428,60 @@ class Api:
         config.save(cand)
         self._assistant.reset()
         return {"ok": True, "state": self.get_state()}
+
+    # -- whose voice --------------------------------------------------------------
+    def _voice_id(self, job):
+        try:
+            return {"ok": True, **(job() or {})}
+        except voiceid.Problem as e:
+            return {"ok": False, "error": str(e)}
+        except ImportError:
+            return {"ok": False, "error": "Is computer par voice ID nahi chal sakta (Intel Mac ke liye iska package nahi banta)."}
+        except Exception as e:
+            print(f"[Voice ID] {type(e).__name__}: {e}", flush=True)
+            return {"ok": False, "error": "Voice ID nahi chala."}
+
+    def voice_begin(self):
+        """Fetch the model, then the page shows the lines one by one."""
+        def job():
+            import onnxruntime  # noqa: F401 - not made for every computer
+            voiceid.fetch(lambda p: self.push({"type": "voice_id", "percent": p}))
+            self._samples = []
+            return {"lines": voiceid.LINES}
+        return self._voice_id(job)
+
+    def voice_line(self):
+        def job():
+            sound = self._assistant.take_sentence()
+            if voiceid.seconds(sound) < 1.5:
+                raise voiceid.Problem("Bahut chhota tha. Ye line poori padho.")
+            self._samples.append(sound)
+            return {"done": len(self._samples)}
+        return self._voice_id(job)
+
+    def voice_learn(self):
+        def job():
+            samples, self._samples = self._samples, []
+            voiceid.learn(samples)
+            self._assistant.use_voice_id()
+        return self._voice_id(job)
+
+    def voice_try(self):
+        """How alike is the next sentence? For checking with one's own and with another voice."""
+        def job():
+            owner = voiceid.Owner()
+            sound = self._assistant.take_sentence()
+            score = owner.score(sound)
+            if score is None:
+                raise voiceid.Problem("Bahut chhota tha, isse pehchan nahi hoti. Ek poora vaakya bolo.")
+            return {"score": round(score, 2), "limit": owner.limit, "mine": bool(owner.check(sound))}
+        return self._voice_id(job)
+
+    def voice_forget(self):
+        def job():
+            self._assistant.listener.owner = None
+            voiceid.forget()
+        return self._voice_id(job)
 
     # -- ElevenLabs voices ------------------------------------------------------
     def _eleven(self, job):
@@ -1441,7 +1552,7 @@ class Api:
             l.disarm()
             self._assistant.state("IDLE")
         else:
-            l.arm()
+            l.arm(by_hand=True)
             self._assistant._talk(True)          # pressed: no name needed for a while
             self._assistant.warm()
         return {"ok": True, "armed": l.armed}

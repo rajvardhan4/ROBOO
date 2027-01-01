@@ -340,19 +340,40 @@ _UNFINISHED = re.compile(r"(?:^|\s)(aur|and|or|phir|fir|then|to|ki|ke|ka|mein|me
                          r"dekho|और|फिर|कि|के|का|की|में|पर|को|से|कोई|जो|जब|अगर|लेकिन|सुनो|देखो)$", re.I)
 
 
+class _Who:
+    """Asks core/voiceid.py in its own thread. `known`: True, False, or None for too short to tell."""
+
+    def __init__(self, owner: Callable[[bytes, bool], bool | None], audio: bytes, strict: bool):
+        self.known: bool | None = None
+        self.ready = threading.Event()
+
+        def ask():
+            try:
+                self.known = owner(audio, strict)
+            except Exception as e:
+                print(f"[Voice ID] failed: {type(e).__name__}", flush=True)
+            self.ready.set()
+        threading.Thread(target=ask, daemon=True).start()
+
+
 class Listener:
     """Always-open mic that reports its level and hands over finished utterances."""
 
-    def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str, bool, list], None],
+    def __init__(self, on_level: Callable[[float], None], on_text: Callable[[str, bool, list, bool | None], None],
                  on_state: Callable[[str], None], on_error: Callable[[str], None],
                  on_start: Callable[[], None] = lambda: None,
                  is_quick: Callable[[str], bool] = lambda t: False,
-                 on_early: Callable[[str, bool, list], None] = lambda t, p, o: None,
+                 on_early: Callable[[str, bool, list, bool | None], None] = lambda t, p, o, k: None,
                  on_nothing: Callable[[], None] = lambda: None):
         self.on_level, self.on_text, self.on_state = on_level, on_text, on_state
         self.on_error, self.on_start, self.is_quick = on_error, on_start, is_quick
         self.on_early, self.on_nothing = on_early, on_nothing
         self._seed: list[bytes] | None = None    # the user spoke over ROBOO: how it began
+        self.owner: Callable[[bytes, bool], bool | None] | None = None     # core/voiceid.py: is this the user's voice?
+        self.on_other: Callable[[], None] = lambda: None                   # it was not
+        self.taking: queue.Queue | None = None   # the next sentence teaches the voice and is no request
+        self.by_hand = False     # armed with the mic button: then any voice counts
+        self._over = False       # this sentence is spoken over ROBOO
         self.language = "en-IN"
         self.auto = False        # capture every utterance
         self.armed = False       # capture the next utterance only
@@ -389,6 +410,7 @@ class Listener:
         if not self.auto:
             self.arm()
         self._seed = [sound[i:i + size] for i in range(0, len(sound) - size + 1, size)]
+        self._over = True
         self.speaking, self.deaf_until, self.paused = True, 0.0, False
 
     # -- device ------------------------------------------------------------
@@ -433,12 +455,16 @@ class Listener:
         print("[Voice] no working microphone found - text input only.")
         return False
 
-    def arm(self) -> None:
-        self.armed, self._armed_at = True, time.time()
+    def arm(self, by_hand: bool = False) -> None:
+        self.armed, self._armed_at, self.by_hand = True, time.time(), by_hand
         self.on_state("LISTENING")
 
     def disarm(self) -> None:
-        self.armed = False
+        self.armed = self.by_hand = False
+
+    def _who(self, frames: list[bytes], strict: bool = True) -> _Who | None:
+        """Whose voice this is, found out while the recogniser works on the words. None: everybody's counts."""
+        return _Who(self.owner, b"".join(frames), strict) if self.owner and not (self.armed and self.by_hand) else None
 
     # -- VAD loop ----------------------------------------------------------
     PAUSE = 6            # blocks of silence (0.3 s) after which the sentence may be over: ask for the text
@@ -460,6 +486,9 @@ class Listener:
         asked = False                            # the recogniser was told that the piece is over
         told: _Hearing | None = None             # whose text the assistant already knows
         total, need = 0, 0
+        who: _Who | None = None                  # is it the user? asked at every pause
+        over: _Who | None = None                 # the same, early, when somebody talks over ROBOO
+        was_over = False
         last_level, last_sent = 0.0, 0.0
         while True:
             try:
@@ -478,7 +507,7 @@ class Listener:
                 last_level, last_sent = level, time.time()
 
             if self.armed and not frames and time.time() - self._armed_at > 8:
-                self.armed = False                      # nobody spoke - give up
+                self.armed = self.by_hand = False       # nobody spoke - give up
                 self.on_state("IDLE")
             if not (self.auto or self.armed) or self.paused or time.time() < self.deaf_until:
                 if hearing and not asked:
@@ -502,6 +531,7 @@ class Listener:
                 if loud >= 2:                           # not just a click of the mouse
                     frames, silence, asked, peak = list(pre), 0, False, rms
                     done, total, need, self.speaking = [], 0, self.SETTLED, True
+                    who, over, was_over, self._over = None, None, self._over, False
                     hearing = _Hearing(self.language, frames)
                     self.on_start()
                 continue
@@ -514,13 +544,21 @@ class Listener:
             peak = max(peak, rms)
             quiet = rms < max(floor * 1.7, min(100, peak * .2))
             silence = silence + 1 if quiet else 0
+            # Talking over ROBOO made it silent: when that was surely somebody else, it goes on at once.
+            if was_over and total == 14:
+                over = self._who(frames, strict=False)
+            if over and over.ready.is_set() and over.known is False:
+                asked or hearing.finish()
+                hearing, frames, pre, done, loud, over, self.speaking = None, [], [], [], 0, None, False
+                self._not_the_user()
+                continue
             if asked and not quiet and rms > max(floor * 2.5, low) and total < self.LONGEST:
                 # Only a breath: go on. A short piece is heard again together with what follows
                 # (more exact); a long one is kept, so the text never gets slower with the length.
                 if len(frames) >= self.PIECE:
                     done.append(hearing)
                     frames = frames[-4:]
-                hearing, asked, need = _Hearing(self.language, frames), False, self.SETTLED
+                hearing, asked, need, who = _Hearing(self.language, frames), False, self.SETTLED, None
                 self.on_state("LISTENING")
                 continue
             if not asked:
@@ -529,6 +567,7 @@ class Listener:
                     hearing.audio = b"".join(frames)
                     hearing.finish()
                     asked = True
+                    who = self._who([*(h.audio for h in done), *frames])
                 elif len(frames) >= self.LONGEST_PIECE:         # no pause for a long time
                     hearing.audio = b"".join(frames)
                     hearing.finish()
@@ -537,40 +576,57 @@ class Listener:
                     hearing = _Hearing(self.language, [])
                 continue
             pieces = done + [hearing]
-            ready = all(h.texts is not None or h.failed for h in pieces)
-            if ready:
+            ready = all(h.texts is not None or h.failed for h in pieces) and (not who or who.ready.is_set())
+            known = who.known if who else True
+            if ready and known is not False and not self.taking:
                 best = " ".join(h.texts[0] for h in pieces if h.texts)
                 if told is not hearing and best and not _UNFINISHED.search(best) and not (
                         len(pieces) == 1 and self.is_quick(best)):
                     told = hearing                      # the AI can start thinking during the pause
-                    self.on_early(best, self.armed, self._others(pieces, best))
+                    self.on_early(best, self.armed, self._others(pieces, best), known)
                 need = (self.THINKING if _UNFINISHED.search(best) else
                         self.QUICK if len(pieces) == 1 and best and self.is_quick(best) else self.SETTLED)
             if silence == self.SETTLED:
                 self.on_state("RECOGNISING")
             if not ready or (silence < need and total < self.LONGEST):
                 continue
-            pressed, self.armed = self.armed, False
+            if known is False and not self.taking:
+                hearing, frames, pre, done, loud, self.speaking = None, [], [], [], 0, False
+                self._not_the_user()
+                continue
+            pressed, self.armed, self.by_hand = self.armed, False, False
             hearing, frames, pre, done, loud = None, [], [], [], 0
             self._delivering += 1
             self.speaking = False
-            threading.Thread(target=self._deliver, args=(pieces, pressed, peak), daemon=True).start()
+            threading.Thread(target=self._deliver, args=(pieces, pressed, peak, known), daemon=True).start()
+
+    def _not_the_user(self) -> None:
+        """Somebody else spoke: as if nothing had been said. Not in the voice loop's own thread: it must keep up."""
+        def tell():
+            self.on_other()
+            self.on_nothing()
+            self.on_state("LISTENING" if self.auto or self.armed else "IDLE")
+        threading.Thread(target=tell, daemon=True).start()
 
     @staticmethod
     def _others(pieces: list[_Hearing], text: str) -> list[str]:
         """Other readings help with a short, unclear command; with a long text they only cost time."""
         return pieces[0].texts[1:] if len(pieces) == 1 and len(text) < 80 else []
 
-    def _deliver(self, pieces: list[_Hearing], pressed: bool, peak: float):
+    def _deliver(self, pieces: list[_Hearing], pressed: bool, peak: float, known: bool | None = True):
         """`pressed`: the user tapped the mic for this sentence, so it is surely for us."""
         try:
+            if self.taking:
+                taking, self.taking = self.taking, None
+                taking.put(b"".join(h.audio for h in pieces))
+                return self.on_state("LISTENING" if self.auto else "IDLE")
             for h in pieces:
                 if h.failed:
                     h.texts = self._again(h.audio)
             text = " ".join(h.texts[0] for h in pieces if h.texts)
             if text:
                 self.top = .5 * self.top + .5 * peak
-                self.on_text(text, pressed, self._others(pieces, text))
+                self.on_text(text, pressed, self._others(pieces, text), known)
             else:
                 self.on_nothing()
                 self.on_state("LISTENING" if self.auto else "IDLE")

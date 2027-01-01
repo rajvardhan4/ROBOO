@@ -27,6 +27,8 @@ const MOCK = {
   async save_prefs(v) { Object.assign(this._cfg, v); return this.get_state(); },
   _ev: { slots: { hi_m: { id: "aaaaaaaa1", name: "Demo Hindi man" }, hi_f: { id: "aaaaaaaa2", name: "Demo Hindi woman" }, en_m: { id: "aaaaaaaa3", name: "Demo English man" } },
     voices: [{ id: "aaaaaaaa1", name: "Demo Hindi man" }, { id: "aaaaaaaa2", name: "Demo Hindi woman" }, { id: "aaaaaaaa3", name: "Demo English man" }] },
+  async voice_begin() { await sleep(300); return { ok: true, lines: ["Raj, YouTube kholo.", "Kal subah yaad dilana.", "Aaj mausam kaisa hai?"] }; }, async voice_line() { await sleep(700); return { ok: true }; }, async voice_learn() { return { ok: true }; },
+  async voice_try() { await sleep(700); return { ok: true, score: .71, limit: .42, mine: true }; }, async voice_forget() { return { ok: true }; },
   async eleven_connect(k) { await sleep(600); return k ? { ok: true, ...this._ev } : { ok: false, error: "Pehle ElevenLabs ki API key daalo." }; },
   async eleven_voices() { return { ok: true, ...this._ev }; }, async eleven_sample() { return { ok: false, error: "Mock" }; },
   async eleven_pick() { return { ok: false, error: "Mock" }; }, async eleven_add() { return { ok: false, error: "Mock" }; }, async eleven_off() { return { ok: true }; },
@@ -65,6 +67,8 @@ const NX = {
       case "speak_stop": if (this.utts.some((u) => u.id === ev.id)) this.stopSpeech(); else this.kill(ev.id); break;
       case "mic": HUD.S.mic = ev.level; break;
       case "mic_status": this.micStatus(ev.ok, ev.device); break;
+      case "other_voice": this.other = true; this.hint(); clearTimeout(this._othT); this._othT = setTimeout(() => { this.other = false; this.hint(); }, 2500); break;
+      case "voice_id": this.voiceSay(`Getting the voice model: ${ev.percent}%`); break;
       case "speak_resume": this.goOn(); break;
       case "ear": this.openEar(); break;
       case "reminder": this.toast("Reminder", ev.message); break;
@@ -96,7 +100,7 @@ const NX = {
   hint() {
     const s = HUD.S.state, named = s === "LISTENING" && !this.open;
     $("micBtn").classList.toggle("live", s === "LISTENING" && !named);
-    $("cmd").placeholder = named ? `Say "${this.st?.config.nickname || "ROBOO"}, ..." first, or tap the mic`
+    $("cmd").placeholder = this.other && s === "LISTENING" ? "That was another voice, so I ignored it" : named ? `Say "${this.st?.config.nickname || "ROBOO"}, ..." first, or tap the mic`
       : s === "LISTENING" ? "Listening... speak, or type here" : s === "SPEAKING" ? "Just talk to interrupt..."
       : s === "IDLE" ? "Type or speak..." : "Working on it...";
   },
@@ -512,7 +516,7 @@ const NX = {
     $("setupKicker").textContent = settings ? "Settings" : "Welcome";
     $("activateBtn").querySelector("span").textContent = settings ? "Save" : "Start";
     this.loadForm();
-    if (settings) this.elevenLoad();
+    if (settings) { this.elevenLoad(); this.voiceShow(); }
     $("setup").classList.add("show");
     setTimeout(() => $(settings ? "fNick" : "fNick").focus(), 300);
   },
@@ -526,6 +530,43 @@ const NX = {
 
   // ── ElevenLabs: four voices, each can be swapped ─────────────────
   SLOTS: { hi_m: "Hindi \u2642\uFE0E", hi_f: "Hindi \u2640\uFE0E", en_m: "English \u2642\uFE0E", en_f: "English \u2640\uFE0E" },
+  // ── voice ID ────────────────────────────────────────────────────
+  voiceSay(text, kind) { const m = $("vMsg"); m.textContent = text; m.className = "hint " + (kind || ""); },
+  voiceShow() {
+    const on = !!this.st.config.voice_id;
+    $("vid").classList.toggle("on", on); $("vLine").classList.remove("on");
+    $("vLearn").textContent = on ? "Dobara seekho" : "Meri awaaz seekho";
+    this.voiceSay(on ? "On: other voices are ignored, unless you tap the mic. Very short words cannot allow deleting or sending."
+      : "Off. Read three lines aloud; the first time a 27 MB model is downloaded. Your voiceprint stays on this computer.");
+  },
+  voiceBusy(on) { ["vLearn", "vTry", "vForget"].forEach((b) => { $(b).disabled = on; }); },
+  async voiceLearn() {
+    this.voiceBusy(true); this.stop(); this.voiceSay("One moment...");
+    let r = await this.api.voice_begin();
+    for (let i = 0; r.ok && i < 3; i++) {
+      const lines = this.vLines = r.lines || this.vLines;
+      $("vLine").textContent = lines[i]; $("vLine").classList.add("on");
+      for (let n = 0; n < 3; n++) {                    // a line that was too short or not heard is read again
+        this.voiceSay((r.ok ? "" : r.error + " ") + `Read line ${i + 1} of 3 aloud now.`, r.ok ? "" : "bad");
+        r = await this.api.voice_line(); if (r.ok) break;
+      }
+    }
+    if (r.ok) r = await this.api.voice_learn();
+    $("vLine").classList.remove("on"); this.voiceBusy(false);
+    if (!r.ok) return this.voiceSay(r.error, "bad");
+    this.st.config.voice_id = true; this.voiceShow();
+    this.voiceSay("Seekh li. Now press Check and speak, then let somebody else speak.", "ok");
+  },
+  async voiceTry() {
+    this.voiceBusy(true); this.stop(); this.voiceSay("Say any sentence now.");
+    const r = await this.api.voice_try(); this.voiceBusy(false);
+    if (!r.ok) return this.voiceSay(r.error, "bad");
+    this.voiceSay(`${r.mine ? "Your voice" : "Another voice"}: likeness ${r.score}, needed ${r.limit}.`, r.mine ? "ok" : "bad");
+  },
+  async voiceForget() {
+    const r = await this.api.voice_forget(); if (!r.ok) return this.voiceSay(r.error, "bad");
+    this.st.config.voice_id = false; this.voiceShow(); this.voiceSay("Bhool gaya. The voiceprint and the model are deleted.", "ok");
+  },
   elevenSay(text, kind) { const m = $("eMsg"); m.textContent = text; m.className = "hint " + (kind || ""); },
   async elevenLoad() {
     const on = !!this.st.config.has_eleven;

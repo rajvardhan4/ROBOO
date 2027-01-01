@@ -107,6 +107,15 @@
           <div class="hint">Your own voice: 1-2 minutes of clear speech, MP3 or WAV. ElevenLabs allows this only on a paid plan.</div>
         </details>
       </div>
+      <div class="f span2 settings-only" id="vid">Voice ID: listen only to my voice (optional)
+        <p id="vLine" class="readout"></p>
+        <div class="keyrow">
+          <button type="button" class="ghost" id="vLearn" onclick="NX.voiceLearn()">Meri awaaz seekho</button>
+          <button type="button" class="ghost" id="vTry" onclick="NX.voiceTry()">Check</button>
+          <button type="button" class="ghost" id="vForget" onclick="NX.voiceForget()">Awaaz bhool jao</button>
+        </div>
+        <div id="vMsg" class="hint"></div>
+      </div>
       <div class="f span2 settings-only">Look
         <div class="themes" id="themes"></div>
       </div>

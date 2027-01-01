@@ -115,6 +115,12 @@ A web page or file can contain text meant to trick an AI, so ROBOO does not rely
   undone ("wapas karo"), and Windows and program folders are off limits.
 - ROBOO never builds shell commands from the AI's text, and opens only normal web links.
 - Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
+- **Voice ID (optional, off at first):** Settings -> *Meri awaaz seekho*, read three lines. From then on other voices are ignored, both
+  when the mic is always open and when somebody talks over ROBOO. Tapping the mic lets any voice in. A word as short as "haan" cannot be
+  recognised, so it does not allow deleting, sending or paying: say a whole sentence or type. *Awaaz bhool jao* deletes everything.
+  The voiceprint stays on this computer, encrypted, and no recording is kept. **What is spoken still goes to Google's speech
+  recognition**, other people's words too: Voice ID decides what ROBOO obeys, not what is recognised. It is a filter, not a lock: a good
+  recording of you can pass. Not available on Intel Macs.
 - **One-time codes, passwords, PINs, CVVs, card numbers, API keys, tokens and private keys** in files, window titles, names on the
   screen and every tool's answer are replaced by `[hidden]` before they go to the AI (`core/redact.py`). It works by patterns in English
   and Hindi, so an unusually written secret can slip through.
@@ -149,6 +155,7 @@ core/screen.py       finds buttons and links by name (Windows UI Automation)
 core/pill.py         the small window (core/orb.py: the sphere);  core/dock.py  where it sits
 core/pointer.py      moves the mouse smoothly;  core/eyes.py  keeps reading the screen
 core/guard.py        stops screen work when the user moves the mouse
+core/voiceid.py      recognises the user's voice (optional)
 core/redact.py       hides codes, passwords, cards and keys from the AI
 core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
@@ -173,3 +180,9 @@ analyser's frequency data moves the robot while it speaks.
 The earlier sci-fi HUD is kept on the branch `ui-jarvis-hud`.
 
 Settings are in `config/settings.json` (git-ignored; `%APPDATA%\ROBOO` for the .exe).
+
+## Credits
+
+Voice ID uses the speaker model [WeSpeaker ResNet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) by the WeSpeaker
+project (`voxceleb_resnet34_LM.onnx`, unchanged), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). ROBOO downloads it
+from Hugging Face when Voice ID is turned on for the first time.

@@ -85,6 +85,13 @@ def deletes(title: str, detail: str) -> bool:
             or title == "TYPE TEXT" and "(terminal)" in detail and bool(_DELETE_COMMAND.search(detail)))
 
 
+def weighty(title: str, detail: str) -> bool:
+    """Deleting, sending or paying: an unrecognised short voice may not allow it."""
+    first = detail.split("\n")[0]
+    return (deletes(title, detail) or title.startswith("SEND")
+            or title == "CLICK" and any(p.search(first) for p, words in _LABELS if words in (_SEND, _MONEY)))
+
+
 def offer(title: str, detail: str) -> tuple[str, str]:
     """What a "haan" is good for: when something is deleted, exactly these things and no others."""
     if not deletes(title, detail):

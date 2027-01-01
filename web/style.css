@@ -111,6 +111,7 @@ button { cursor: pointer; border: 0; background: none; }
 .tog input:checked + span { background: #1fb884; } .tog input:checked + span::after { left: 20px; } .tog input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; } .slot { display: grid; grid-template-columns: 74px 1fr auto; gap: 8px; align-items: center; } .slot .ghost { height: 43px; }
 .hint { font-size: 13px; line-height: 1.45; } .hint.bad { color: var(--bad); } .hint.ok { color: var(--ok); }
+#vid .readout { display: none; margin: 8px 0 10px; font-size: 19px; line-height: 1.45; color: var(--accent); } #vid .readout.on { display: block; } #vTry, #vForget { display: none; } #vid.on #vTry, #vid.on #vForget { display: block; }
 .eleven details, .eleven #eOff { display: none; } .eleven.on details, .eleven.on #eOff { display: block; } .eleven summary { cursor: pointer; color: var(--accent); padding: 4px 0; } .eleven details > * + * { margin-top: 9px; }
 .setup-msg { min-height: 22px; margin-top: 14px; font-size: 14px; color: var(--bad); } .setup-msg.ok { color: var(--ok); }
 .setup-actions { display: flex; justify-content: flex-end; gap: 10px; } .setup-actions button { height: 45px; padding: 0 22px; font-size: 15px; } .primary { border-radius: 13px; background: var(--accent); color: var(--on); font-weight: 600; min-width: 130px; } .primary.busy { opacity: .6; pointer-events: none; }

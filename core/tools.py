@@ -55,6 +55,7 @@ class ToolContext:
     quit: Callable[[], str] = staticmethod(lambda: "Not available.")
     power_until = 0.0     # a shutdown is counting down until then
     made: Path | None = None    # a file this turn made or moved, to show when the turn is over
+    unsure = False        # the words came from a voice too short to recognise (core/voiceid.py)
     private = False       # the AI has read a file or the screen in this conversation
 
 
@@ -936,6 +937,9 @@ def _refused(title: str, detail: str, result: str) -> str:
     if consent.deletes(title, detail):
         return ("Not done yet: deleting needs one yes. Ask the user now, in a few words and with the name, e.g. "
                 "'report.pdf delete kar doon?'. If they say yes, call this again exactly the same way.")
+    if ctx.unsure and consent.weighty(title, detail):
+        return ("Not done yet: the voice was too short to be sure that it was the user. Ask them to confirm with a whole sentence "
+                "or by typing, e.g. 'Haan, Mummy ko message bhej do'. If they do, call this again exactly the same way.")
     return f"Not done, the user did not ask for this: {result}"
 
 

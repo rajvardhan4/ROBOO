@@ -17,7 +17,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import consent, dock, eleven, eyes, fast, guard, hindi, history, pointer, providers, redact, reminders, screen, tell, tools, winutil  # noqa: E402
+from core import consent, dock, eleven, eyes, fast, guard, hindi, history, pointer, providers, redact, reminders, screen, tell, tools, voiceid, winutil  # noqa: E402
 
 GUI = "core.mac" if winutil.IS_MAC else "pyautogui"      # where clicks and keys go out
 
@@ -577,7 +577,7 @@ class Hearing(unittest.TestCase):
             audio = b""
 
         done = threading.Event()
-        lis = voice.Listener(lambda v: None, lambda t, p, o: (got.append(t), done.set()), lambda s: None, lambda m: None)
+        lis = voice.Listener(lambda v: None, lambda t, p, o, k: (got.append(t), done.set()), lambda s: None, lambda m: None)
         lis.auto = True
         wave = (np.sin(np.arange(voice.BLOCK) * .3) * 6000).astype(np.int16)
         for on in loud:
@@ -628,7 +628,7 @@ class Hearing(unittest.TestCase):
                 self.texts = ["chrome kholo"]
 
         got, twice = [], threading.Event()
-        lis = voice.Listener(lambda v: None, lambda t, p, o: (got.append(t), len(got) == 2 and twice.set()), lambda s: None, lambda m: None)
+        lis = voice.Listener(lambda v: None, lambda t, p, o, k: (got.append(t), len(got) == 2 and twice.set()), lambda s: None, lambda m: None)
         lis.auto = True
         wave = np.sin(np.arange(voice.BLOCK) * .3) * 8000
         with mock.patch.object(voice, "_Hearing", Fake):
@@ -642,6 +642,128 @@ class Hearing(unittest.TestCase):
 
     def test_a_click_is_not_speech(self):
         self.assertEqual(self._hear(([0] * 9 + [1]) * 3 + [0] * 12, [["x"]]), ([], 0))
+
+
+class VoiceId(unittest.TestCase):
+    """Only the user's voice counts. The model itself is replaced: a "voice" here is a direction in space."""
+    ME, OTHER = (1, .1, 0), (0, 1, 0)
+
+    def _listen(self, known, by_hand=False, over=False, auto=True, blocks=None):
+        """One sentence of a voice that core/voiceid.py calls `known`. -> what reached the assistant"""
+        import numpy as np
+        from core import voice
+        got = []
+
+        class Fake:
+            def __init__(self, language, sofar):
+                self.texts, self.failed, self.audio, self.q = None, False, b"", mock.Mock()
+
+            def finish(self):
+                self.texts = ["computer band karo"]
+
+        lis = voice.Listener(lambda v: None, lambda t, p, o, k: got.append(("text", k)), lambda s: None, lambda m: None,
+                             on_early=lambda t, p, o, k: got.append(("early", k)), on_nothing=lambda: got.append("nothing"))
+        lis.owner = lambda audio, strict: known
+        lis.auto = auto
+        if by_hand:
+            lis.arm(by_hand=True)
+        wave = (np.sin(np.arange(voice.BLOCK) * .3) * 6000).astype(np.int16)
+        if over:
+            lis.take_over(wave.tobytes() * 18)
+        with mock.patch.object(voice, "_Hearing", Fake):
+            threading.Thread(target=lis._loop, daemon=True).start()
+            for on in blocks or [0] * 9 + [1] * 24 + [0] * 24:
+                lis._q.put((wave if on else wave // 6000).tobytes())
+                time.sleep(.002)
+            time.sleep(.3)
+        return got
+
+    def test_another_voice_reaches_nobody(self):
+        self.assertEqual(self._listen(False), ["nothing"])
+        self.assertEqual(self._listen(True), [("early", True), ("text", True)])
+        self.assertEqual(self._listen(None), [("early", None), ("text", None)])
+
+    def test_the_mic_button_lets_any_voice_in(self):
+        self.assertEqual(self._listen(False, by_hand=True), [("early", True), ("text", True)])
+
+    def test_roboo_goes_on_when_somebody_else_talks_over_it(self):
+        still_talking = [1] * 40
+        self.assertEqual(self._listen(False, over=True, blocks=still_talking)[0], "nothing")      # before they have finished
+        self.assertNotIn("nothing", self._listen(True, over=True, blocks=still_talking))
+        self.assertEqual(self._listen(True, over=True)[-1], ("text", True))
+
+    def _vectors(self, *vs):
+        import numpy as np
+        it = iter([None if v is None else np.array(v, np.float32) / np.linalg.norm(v) for v in vs])
+        return mock.patch.object(voiceid, "describe", lambda audio: next(it))
+
+    def test_learning_checking_and_forgetting(self):
+        self.addCleanup(voiceid.forget)
+        with self._vectors(self.ME, self.ME, (1, .3, .1)):
+            self.assertLessEqual(.3, voiceid.learn([b"", b"", b""]))
+        kept = voiceid._print_file().read_text()
+        self.assertEqual("plain" in kept, not config.secret.AVAILABLE)
+        with mock.patch.object(voiceid, "_model"), self._vectors(self.ME, self.OTHER, None):
+            o = voiceid.Owner()
+            self.assertEqual([o.check(b"") for _ in range(3)], [True, False, None])
+        voiceid.forget()
+        self.assertFalse(voiceid.known() or voiceid.model_file().exists())
+
+    def test_three_different_voices_are_not_learned(self):
+        with self._vectors(self.ME, self.OTHER, self.ME), self.assertRaises(voiceid.Problem):
+            voiceid.learn([b"", b"", b""])
+        with self._vectors(self.ME, None, self.ME), self.assertRaises(voiceid.Problem):
+            voiceid.learn([b"", b"", b""])
+        self.assertFalse(voiceid.known())
+
+    def test_only_the_right_model_file_is_kept(self):
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.iter_content = lambda n: [b"something else"]
+        with mock.patch("requests.get", return_value=answer), self.assertRaises(voiceid.Problem):
+            voiceid.fetch()
+        self.assertEqual(list(voiceid._folder().glob("speaker*")), [])
+
+    def test_sound_becomes_features(self):
+        import numpy as np
+        x = (np.sin(np.arange(16000 * 2) * .1) * 5000).astype(np.int16)
+        f = voiceid.features(voiceid.speech(x.tobytes()))
+        self.assertEqual(f.shape, (198, 80))
+        self.assertLess(abs(float(f.mean())), 1e-3)
+        self.assertLess(voiceid.seconds(x.tobytes() + bytes(64000)), 2.3)            # silence is no speech
+
+    def test_a_short_haan_allows_no_deleting(self):
+        import main
+        config.save({"nickname": "Nova", "provider": "ollama", "model": "m", "voice_enabled": False})
+        events = []
+        a = main.Assistant(mock.Mock(push=events.append))
+        a.reset()
+        a.submit = mock.Mock()
+        a._talk(True)
+        T, D = "DELETE", "a.txt"
+        self.assertFalse(a.confirm(T, D))                       # ROBOO asks: delete kar doon?
+        a._on_early("haan", False, [], None)
+        self.assertIsNone(a._early)
+        a._on_heard("haan", False, [], None)
+        self.assertFalse(a.submit.called)
+        self.assertTrue(any("type" in e.get("text", "") for e in events if e["type"] == "chat"))
+
+        def may(text, known):
+            turn = main.Turn(text, "voice")
+            turn.known = known
+            a._listen_to(turn)
+            return a.confirm(T, D)
+        self.assertFalse(may("haan", None))
+        self.assertTrue(may("haan delete kar do", True))
+        send = ("SEND WHATSAPP", "Mummy\n\nhay")
+        turn = main.Turn("mummy ko hay bhejo", "voice")
+        turn.known = None
+        a._listen_to(turn)
+        self.assertFalse(a.confirm(*send))
+        self.assertIn("whole sentence", tools._refused(*send, "nothing was sent."))
+        turn.known = True
+        a._listen_to(turn)
+        self.assertTrue(a.confirm(*send))
+        tools.ctx.unsure = False
 
 
 @unittest.skipUnless(os.name == "nt", "Windows only")
@@ -1317,7 +1439,7 @@ class Turns(unittest.TestCase):
             self.a._on_heard("computer band karo", False)
             submit.assert_not_called()
             self.a._on_heard("Nova volume 50", False)
-            submit.assert_called_once_with("volume 50", source="voice", others=())
+            submit.assert_called_once_with("volume 50", source="voice", others=(), known=True)
 
     def test_conversation_goes_on_without_the_name(self):
         with mock.patch.object(self.a, "submit") as submit:
