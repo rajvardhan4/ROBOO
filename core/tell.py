@@ -165,6 +165,8 @@ def did(name: str, args: dict, out: str, hi: bool) -> str | None:
     s = _say(name, args, out)
     if not s or fast.failed(out):
         return None
+    if "cannot be seen in the box" in out:
+        return f"{s[0][0]} {s[0][2]}, par text box mein dikh nahi raha" if hi else f"{s[1][1]} {s[1][3]}, but the text cannot be seen in the box"
     if "Nothing visible changed" in out:
         return f"{s[0][0]} kiya, par kuch badla nahi" if hi else f"clicked {s[1][3]}, but nothing changed"
     if re.match(r"Nothing changed yet|The folder already exists|It is already in", out):

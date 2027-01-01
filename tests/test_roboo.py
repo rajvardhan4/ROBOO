@@ -1232,6 +1232,33 @@ class Turns(unittest.TestCase):
         self.assertEqual([e["total"] for e in self.events if e["type"] == "speak_end"], [2])
 
 
+class Pasting(unittest.TestCase):
+    """The clipboard is only given back once the text has arrived, and "Typed." is only said then."""
+
+    def paste(self, *seen):
+        import pyperclip
+        seen, clip, log = list(seen), ["mine"], []
+        gui = mock.Mock()
+        with mock.patch.object(tools, "CONTROL", True), mock.patch.object(tools, "_gui", lambda: gui), mock.patch.object(tools, "_aim", lambda *a: None), \
+                mock.patch.object(tools, "IS_MAC", False), mock.patch.object(tools.screen, "focused", lambda: ("box", False)), \
+                mock.patch.object(pyperclip, "paste", lambda: clip[0]), mock.patch.object(pyperclip, "copy", lambda t: clip.__setitem__(0, t)), \
+                mock.patch.object(tools.screen, "focused_text", lambda: (log.append(clip[0]), seen.pop(0) if len(seen) > 1 else seen[0])[1]):
+            out = tools.type_text("cricket")
+        self.assertEqual(clip, ["mine"])
+        self.assertTrue(all(c == "cricket" for c in log[1:]), log)      # never taken away while the box was still empty
+        return out
+
+    def test_it_waits_for_a_slow_app(self):
+        self.assertEqual(self.paste("", "", "", "", "cricket"), "Typed.")
+        self.assertEqual(self.paste("cricket"), "Typed.")               # written over the same text
+        self.assertEqual(self.paste(None), "Typed.")                    # this box does not tell
+
+    def test_text_that_does_not_arrive_is_not_called_typed(self):
+        out = self.paste("")
+        self.assertIn("cannot be seen", out)
+        self.assertEqual(tell.report([("type_text", {"text": "cricket"}, out)], True, False), "Maine text likh diya, par text box mein dikh nahi raha.")
+
+
 class Voices(unittest.TestCase):
     """ElevenLabs, played by a little server of our own."""
 

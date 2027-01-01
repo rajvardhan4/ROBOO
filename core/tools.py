@@ -323,7 +323,7 @@ def open_app(name: str, new_window: bool = False, write: str = "") -> str:
         done = execute(tool_, args)
         if not done.startswith(("Typed", "Pressed")):
             return f"Writing failed after opening {name}: {done}"
-    return f"{out} The text is written in it."
+    return f"{out} {done}" if "cannot be seen" in done else f"{out} The text is written in it."
 
 
 _EDITORS = {"notepad", "textedit", "notepad++", "word", "microsoft word", "ms word", "wordpad", "vs code", "vscode", "visual studio code",
@@ -500,7 +500,7 @@ def _go(hwnd, url: str) -> bool:
         pyautogui.hotkey("ctrl", "a")
         _paste(url)
         # The old address can survive, or the user types at the same moment: look before Enter.
-        if bare(screen.focused_text()) == bare(url) and winutil.foreground() == hwnd:
+        if bare(screen.focused_text() or "") == bare(url) and winutil.foreground() == hwnd:
             pyautogui.press("enter")
             return True
     pyautogui.press("esc", presses=2)
@@ -855,14 +855,28 @@ def _aim(action: str, detail: str, needs_ok: bool) -> str | None:
     return None
 
 
-def _paste(text: str) -> None:
+def _paste(text: str) -> bool | None:
+    """Did the text arrive in the box? None when the box does not tell."""
     pyautogui = _gui()
     import pyperclip
     before = pyperclip.paste()
+    was = screen.focused_text() if CONTROL else None
     pyperclip.copy(text)                      # clipboard paste handles every language
     pyautogui.hotkey("ctrl", "v")
-    time.sleep(0.25)                          # the app reads the clipboard a little later
+    came, end = None, time.time() + 2         # the app reads the clipboard a little later, a busy one much later
+    time.sleep(0.05 if was is not None else 0.35)
+    while was is not None and not came and time.time() < end:
+        now = screen.focused_text()
+        if now is None:
+            time.sleep(0.3)
+            came = None
+            break
+        came = now != was or (bool(was) and text in was)     # the same text again, over a selected one
+        came or time.sleep(0.04)
+    if came:
+        time.sleep(0.05)
     pyperclip.copy(before)
+    return came
 
 
 def _refused(title: str, detail: str, result: str) -> str:
@@ -884,14 +898,8 @@ def type_text(text: str) -> str:
     if IS_MAC and winutil.process(winutil.foreground()) == "calculator":
         mac.write(text)                          # it takes keys, not pasted sums
     else:
-        was = screen.focused_text() if CONTROL else ""
-        _paste(text)
-        if was and text not in was:              # the box tells what is in it: is the text there?
-            for _ in range(12):
-                if screen.focused_text() != was:
-                    return "Typed."
-                time.sleep(.05)
-            return "Could not type: the text did not arrive in the box. Click the box first, then type again."
+        if _paste(text) is False:                # the box tells what is in it, and it is not this
+            return "Typed, but the text cannot be seen in the box: look at the screen before you go on or type it again."
     return "Typed."
 
 

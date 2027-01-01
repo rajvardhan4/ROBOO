@@ -402,10 +402,10 @@ def focused() -> tuple[str, bool]:
     return " ".join(w for w in words if w), _get(e, "AXSubrole") == "AXSecureTextField"
 
 
-def focused_text() -> str:
+def focused_text() -> str | None:
     e = _focused()
     v = _get(e, "AXValue") if e is not None else None
-    return v if isinstance(v, str) else ""
+    return str(v) if isinstance(v, str) else None
 
 
 def tabs(h) -> list[tuple[str, bool, object]]:

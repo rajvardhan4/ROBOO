@@ -1137,7 +1137,7 @@ class Assistant:
         if turn.cancelled.is_set():
             raise Cancelled
         end = tell.did(name, args, out, hi) or now if ok else tell.not_done(name, args, out, hi, female)
-        self.emit("task", {"id": tid, "name": name, "status": "done" if ok and "Nothing visible changed" not in out else "warn",
+        self.emit("task", {"id": tid, "name": name, "status": "done" if ok and not re.search("Nothing visible changed|cannot be seen in the box", out) else "warn",
                            "say": end[:1].upper() + end[1:],
                            "detail": out[:160], "ms": int((time.time() - t0) * 1000)})
         self.state("THINKING")

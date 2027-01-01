@@ -329,7 +329,7 @@ input, select { font-family: var(--font-b); }
 .msg.user { --dir: 1; }
 
 /* ═════════ TASKS ═════════ */
-.tasks { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
+.tasks { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-x: hidden; overflow-y: auto; }
 .empty { font-family: var(--font-m); font-size: 11px; color: rgba(var(--rgb), .3); letter-spacing: 2px; text-align: center; padding: 10px 0; }
 .task {
   display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 8px; padding: 5px 8px;

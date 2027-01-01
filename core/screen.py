@@ -119,13 +119,14 @@ def show_tab(tab) -> None:
     tab[2].GetCurrentPattern(10010).QueryInterface(mod.IUIAutomationSelectionItemPattern).Select()
 
 
-def focused_text() -> str:
-    """What is written in the box the cursor is in ("" when it does not say)."""
+def focused_text() -> str | None:
+    """What is written in the box the cursor is in, None when it does not say."""
     try:
         _, ui = _uia()
-        return str(ui.GetFocusedElement().GetCurrentPropertyValue(30045) or "")      # ValueValue
+        e = ui.GetFocusedElement()
+        return str(e.GetCurrentPropertyValue(30045) or "") if e.GetCurrentPropertyValue(30043) else None      # ValueValue, IsValuePatternAvailable
     except Exception:
-        return ""
+        return None
 
 
 if sys.platform == "darwin":                     # the same questions, answered by the Mac's Accessibility interface
