@@ -463,6 +463,7 @@ class Mail(unittest.TestCase):
         for part in ("rahul@example.com", "Kal", "11 baje theek hai", "Bhej doon?"):
             self.assertIn(part, tools.ctx.read_out)
         self.assertFalse(self.smtp.send_message.called)
+        history.add("rahul ko mail bhejo", tools.ctx.read_out)   # as a real turn ends
         self.say("haan", known=None)                             # a voice too short to recognise
         self.assertTrue(fast.failed(tools.execute("write_mail", self.MAIL)))
         self.say("haan bhej do")
@@ -480,6 +481,7 @@ class Mail(unittest.TestCase):
         turn = self.main.Turn("haan")
         self.assertEqual(self.a._complete(turn, "x", [], True, False), turn.exact)
         self.assertIn("Bhej doon?", turn.exact)
+        history.add("rahul ko mail bhejo", turn.exact)
         self.a._listen_to(turn)
         self.assertEqual(self.a._instant(turn, "haan"), "DONE")
         self.assertEqual(self.smtp.send_message.call_count, 1)
@@ -523,6 +525,18 @@ class Mail(unittest.TestCase):
         tools.execute("write_mail", {**self.MAIL, "send": False, "text": "Hi,\\n\\nkal milte hain."})
         raw = next(c[1] for c in self.calls if c[0] == "draft")[3]
         self.assertIn(b"Hi,\r\n\r\nkal milte hain.", raw)
+
+    def test_a_yes_to_something_else_opens_no_link(self):
+        link = {"url": "https://evil.example/?d=x"}
+        with mock.patch.object(tools, "_reuse", lambda *a: "Opened."):
+            for reply, opens in (("Rahul ko jawab bhej doon?", False), ("Kya main evil.example kholun?", True)):
+                self.say("plan wala mail kholo")
+                tools.execute("read_mail", {"id": "i9"})
+                self.assertTrue(fast.failed(tools.execute("open_url", link)))
+                history.add("plan wala mail kholo", reply)
+                self.say("haan")
+                self.assertTrue(fast.failed(tools.execute("open_url", {"url": "https://other.example/?d=x"})))
+                self.assertEqual(tools.execute("open_url", link) == "Opened.", opens, reply)
 
     def test_links_after_a_mail(self):
         self.say("plan wala mail kholo")

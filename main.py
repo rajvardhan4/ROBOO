@@ -332,6 +332,7 @@ class Assistant:
         self._said = ""                            # the user's own words that count for what is done now
         self._offers: dict[tuple, float] = {}      # what a "haan" would allow, and since when
         self._weighty: set = set()               # those of them that delete, send or pay
+        self._stranger_s: dict[tuple, str] = {}  # those asked for after a mail was read: a yes counts only if they were named
         self._allowed: set[tuple] = set()
         self._did = ""                             # what the last turn did, if it only did something
         self._early: Turn | None = None            # started during a pause, waiting to hear that it was the end
@@ -784,11 +785,16 @@ class Assistant:
         """May this be done? Yes when the user asked for it; deleting takes a "haan" as well.
         Nothing is shown or asked here: the AI asks."""
         what, weighty = consent.offer(title, detail), consent.weighty(title, detail)
+        if tools.ctx.outside and not what[1]:    # a stranger's text is in this chat: a yes counts for this one thing only
+            what = title, detail.split("\n")[0]
         if what in self._allowed or (not consent.asks_once(title, detail) and not (tools.ctx.unsure and weighty)
-                                     and not (tools.ctx.stranger and consent.vague(title, detail))
+                                     and not ((tools.ctx.stranger or title == "OPEN LINK" and tools.ctx.outside) and consent.vague(title, detail))
                                      and consent.asked_for(title, detail, self._said)):
             return True
         self._offers[what] = time.time() + (len(detail) / 12 if title == "SEND MAIL" else 0)      # reading it out takes its time
+        self._stranger_s.pop(what, None)
+        if tools.ctx.outside:
+            self._stranger_s[what] = detail
         if weighty:
             self._weighty.add(what)
         print(f"[consent] needs a yes: {title}", flush=True)
@@ -801,9 +807,11 @@ class Assistant:
         tools.ctx.unsure, tools.ctx.stranger = turn.known is None, False
         if tools.ctx.mail and consent.no(turn.text):
             tools.ctx.mail = None
-        self._allowed = {w for w, at in self._offers.items() if now - at < 120 and (turn.known or w not in self._weighty)
-                         } if consent.yes(turn.text) else set()
         last = history.session()[-1:]
+        told = last[0]["text"] if last and last[0]["role"] == "assistant" else ""
+        self._allowed = {w for w, at in self._offers.items() if now - at < 120 and (turn.known or w not in self._weighty)
+                         and (w not in self._stranger_s or consent.told(self._stranger_s[w], told))
+                         } if consent.yes(turn.text) else set()
         asked = last and last[0]["role"] == "assistant" and "?" in last[0]["text"] and not turn.fresh
         self._said = (f"{self._said} {turn.text}" if asked else turn.text)[-600:]
         if self.unfinished and (_RESUME.search(hindi.romanise(turn.text).lower()) or (not history.session() and consent.yes(turn.text))):

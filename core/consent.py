@@ -91,6 +91,14 @@ def asks_once(title: str, detail: str) -> bool:
     return title == "SEND MAIL" or deletes(title, detail)
 
 
+def told(detail: str, reply: str) -> bool:
+    """Did ROBOO name this in what it said last? A "haan" to something else is no yes to it."""
+    line = detail.split("\n")[0].lower()
+    site = re.match(r"https?://([^/?#]+)", line)
+    words = [site.group(1).removeprefix("www.")] if site else re.findall(r"[\w@.-]*\w", line.removeprefix("to: "))
+    return any(len(w) > 2 and w in reply.lower() for w in words)
+
+
 def vague(title: str, detail: str) -> bool:
     """Allowed by any request to do something: too little when a stranger's text may be behind it."""
     return title == "OPEN LINK" or title not in _NEEDS and not (title == "CLICK" and any(p.search(detail.split("\n")[0]) for p, _ in _LABELS))
