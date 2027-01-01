@@ -17,8 +17,9 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import consent, dock, eyes, fast, hindi, history, providers, reminders, screen, tools, winutil  # noqa: E402
+from core import consent, dock, eleven, eyes, fast, hindi, history, providers, reminders, screen, tell, tools, winutil  # noqa: E402
 
+GUI = "core.mac" if winutil.IS_MAC else "pyautogui"      # where clicks and keys go out
 CFG = {"nickname": "Nova", "language": "hi-IN"}
 KEY = "sk-test-1234567890abcdef"
 
@@ -46,7 +47,7 @@ class Tools(unittest.TestCase):
         url = "https://example.com/?a=1&calc"
         with mock.patch.object(tools, "_exe", lambda n: "C:/b.exe"):
             tools.execute("open_url", {"url": url, "browser": "chrome"})
-        self.assertEqual(self.Popen.call_args.args[0], ["C:/b.exe", url])
+        self.assertEqual(self.Popen.call_args.args[0], (["open", "-a"] if winutil.IS_MAC else []) + ["C:/b.exe", url])
 
     def test_only_web_links(self):
         for bad in ("file:///C:/x", "javascript:alert(1)", "ms-settings:", "https://a.b/\ncalc",
@@ -219,7 +220,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(w, "focus", lambda h: True), \
                 mock.patch.object(w, "foreground", lambda: 1), \
                 mock.patch.object(tools.screen, "focused", lambda: self.box), \
-                mock.patch("pyautogui.hotkey") as hk, mock.patch.object(tools, "_paste") as paste:
+                mock.patch(f"{GUI}.hotkey") as hk, mock.patch.object(tools, "_paste") as paste:
             out = tools.execute(*call)
         return out, hk.called or paste.called
 
@@ -254,7 +255,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(tools.screen, "items", lambda h: items), \
                 mock.patch.object(tools, "_outcome", lambda *_: ""), \
                 mock.patch.object(tools, "_window_picture", lambda h: ("img", (100, 50), 2.0)), \
-                mock.patch.object(tools.ctx, "vision", vision), mock.patch("pyautogui.click") as c:
+                mock.patch.object(tools.ctx, "vision", vision), mock.patch(f"{GUI}.click") as c:
             out = tools.execute("click", {"target": target, **k})
         return out, c.call_args.args if c.called else None
 
@@ -290,6 +291,7 @@ class Tools(unittest.TestCase):
         for app in ("windowsterminal", "powershell", "explorer", ""):
             self.assertFalse(self._keys(app, ("type_text", {"text": "calc"}))[1], app)
 
+    @unittest.skipIf(winutil.IS_MAC, "programs are found in another way there: mac_live.py")
     def test_close_app(self):
         procs = [mock.Mock(info={"name": n}, pid=i) for i, n in enumerate(
             ["Spotify.exe", "WhatsApp.Root.exe", "WindowsTerminal.exe", "explorer.exe"], 9000)]
@@ -300,7 +302,9 @@ class Tools(unittest.TestCase):
                 self.assertIn("not found", tools.execute("close_app", {"name": name}), name)
 
     def test_brightness_failure_is_reported(self):
-        with mock.patch.object(tools.subprocess, "run", return_value=mock.Mock(returncode=1)):
+        how = mock.patch("core.mac.brightness", return_value=False) if winutil.IS_MAC else \
+            mock.patch.object(tools.subprocess, "run", return_value=mock.Mock(returncode=1))
+        with how:
             self.assertTrue(fast.failed(tools.execute("set_brightness", {"level": 50})))
 
     def test_long_link_after_private_read_asks(self):
@@ -329,11 +333,10 @@ class Dragging(unittest.TestCase):
               screen.Item("Bills", "item", (200, 100, 260, 120)), screen.Item("Recycle Bin", "item", (400, 100, 460, 120))]
 
     def _drag(self, what, to, ok=True):
-        import pyautogui
         with mock.patch.multiple(tools, _settle=lambda *a: None, _items=lambda h: self.THINGS, _seen=lambda *a: None), \
                 mock.patch.object(winutil, "target", lambda: 1), mock.patch.multiple(winutil, focus=lambda h: True, title=lambda h: "T", is_at=lambda *a: True), \
                 mock.patch.object(screen, "items", lambda h: self.THINGS), mock.patch.object(tools.ctx, "confirm", mock.Mock(return_value=ok)) as asked, \
-                mock.patch.multiple(pyautogui, moveTo=mock.DEFAULT, mouseDown=mock.DEFAULT, mouseUp=mock.DEFAULT) as m:
+                mock.patch.multiple(GUI, moveTo=mock.DEFAULT, mouseDown=mock.DEFAULT, mouseUp=mock.DEFAULT) as m:
             return tools.drag(what, to), m, asked
 
     def test_a_slider_is_taken_at_its_knob(self):
@@ -447,6 +450,31 @@ class SmallWindow(unittest.TestCase):
         self.assertEqual(dock.spot_xy("center", area, size, 14), (795, 474))
         self.assertEqual(dock.spot_xy("bottom-right", area, size, 14), (1576, 934))
         self.assertEqual(dock.spot_xy("5000,-90", area, size, 14), (1590, 0))    # saved on a bigger screen
+
+    def test_every_step_is_shown_beside_the_sphere(self):
+        from core import pill
+        p = pill.Pill.__new__(pill.Pill)
+        with mock.patch.object(pill.winutil, "IS_WIN", False):
+            p.__init__(lambda w: None)
+        d = dock.Dock.__new__(dock.Dock)
+        d.pill, now = p, time.time()
+        bare = p.picture(now).size
+        d.see({"type": "think", "say": "Samajh raha hoon"})
+        d.see({"type": "state", "state": "THINKING"})
+        self.assertEqual(p._rows(now + 2), (("Samajh raha hoon", "running"),))
+        for i in range(6):
+            d.see({"type": "task", "id": i, "status": "running", "say": f"Kaam {i}"})
+            d.see({"type": "task", "id": i, "status": "warn" if i == 4 else "done", "say": f"Kaam {i} kar diya"})
+        self.assertEqual([s for _, s in p._rows(now)], ["done", "done", "warn", "done"])
+        for left in (True, False):
+            p.left = left
+            size, (l, t, r, b), (x0, y0, x1, y1) = p.picture(now).size, p.whole(), p.box()
+            self.assertGreater(size[0], bare[0] + 60)
+            self.assertEqual(size[1], bare[1])
+            self.assertEqual((l < x0, r > x1, t, b), (left, not left, y0, y1))      # the sphere itself stays where it is
+        d.see({"type": "state", "state": "LISTENING"})
+        self.assertEqual(p._rows(time.time() + 7), ())                              # gone after a moment
+        self.assertEqual(p.picture(time.time() + 7).size, bare)
 
     def test_place_commands(self):
         for text, want in {"abhi tum top left mein chale jao": "top-left", "center mein aa jao": "center",
@@ -743,7 +771,7 @@ class Turns(unittest.TestCase):
         self.assertTrue(self.a.confirm("SEND WHATSAPP", "To: Mummy"))
         history.clear()
 
-    def test_small_jobs_end_with_ho_gaya_and_can_be_asked_about(self):
+    def test_small_jobs_end_with_what_was_done_and_can_be_asked_about(self):
         config.save({"voice_enabled": True})
         self.a.reset()
         with mock.patch.object(tools, "execute", lambda n, a: "Volume set to 40%."), \
@@ -751,10 +779,10 @@ class Turns(unittest.TestCase):
             self.a.submit("volume 40")
             self.replies()
             time.sleep(.2)
-            self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Ho gaya."])
+            self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Maine volume 40 kar diya."])
             self.a.submit("ho gaya kya")
             time.sleep(.2)
-        self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Ho gaya.", "Haan, ho gaya."])
+        self.assertEqual([e["text"] for e in self.events if e["type"] == "speak"], ["Maine volume 40 kar diya.", "Haan, maine volume 40 kar diya."])
         for t, want in (("hua ya nahi", 1), ("kaam ho gaya kya", 1), ("क्या हो गया", 1), ("ho gaya", 0), ("kya hua aaj match mein", 0)):
             self.assertEqual(fast.asks_done(t), bool(want), t)
 
@@ -774,7 +802,7 @@ class Turns(unittest.TestCase):
     def test_done_is_never_spoken(self):
         with mock.patch.object(tools, "execute", lambda n, a: "ok"), self._ai("TOOL", "DO", "NE"):
             self.a.submit("ek kaam karo aur phir doosra")
-            self.assertEqual(self.replies(), ["Ho gaya."])
+            self.assertEqual(self.replies(), ["Maine X khol diya."])
         self.assertFalse([e for e in self.events if "DONE" in str(e.get("text"))])
         self.assertTrue(self.a._turn.quiet)
         for held, reply, quiet, text in (("DONE", "DONE DONE", True, "Ho gaya."), ("DONE likh diya", "DONE DONE likh diya", True, "likh diya"),
@@ -816,23 +844,94 @@ class Turns(unittest.TestCase):
         cl, we, vo = ("click", {"target": "x"}), ("get_weather", {}), ("set_volume", {"change": -10})
         note = "notepad kholo aur hello likho"
         for text, results, answers, want in (
-                (note, {}, [[op, nw, ty]], (["Ho gaya."], 1, True)),
-                (note, {}, [[("open_app", {"name": "x", "write": "hello"})]], (["Ho gaya."], 1, True)),
-                (note, {}, [[op], [nw, ty]], (["Ho gaya."], 2, True)),            # one step at a time
-                (note, {}, [[op, nw], [ty]], (["Ho gaya."], 2, True)),            # a new page is not the text
-                ("notepad kholo hello likho", {}, [[op], [ty]], (["Ho gaya."], 2, True)),     # speech has no commas
-                ("mummy ko whatsapp par message karo ki main der se aaungi", {}, [[("send_whatsapp", {})]], (["Ho gaya."], 1, True)),
-                ("excel mein nayi sheet banao", {}, [[op], [nw], "DONE"], (["Ho gaya."], 3, True)),
+                (note, {}, [[op, nw, ty]], (["Maine X khol diya aur text likh diya."], 1, True)),
+                (note, {}, [[("open_app", {"name": "x", "write": "hello"})]], (["Maine X khol kar text likh diya."], 1, True)),
+                (note, {}, [[op], [nw, ty]], (["Maine X khol diya aur text likh diya."], 2, True)),            # one step at a time
+                (note, {}, [[op, nw], [ty]], (["Maine X khol diya aur text likh diya."], 2, True)),            # a new page is not the text
+                ("notepad kholo hello likho", {}, [[op], [ty]], (["Maine X khol diya aur text likh diya."], 2, True)),     # speech has no commas
+                ("mummy ko whatsapp par message karo ki main der se aaungi", {}, [[("send_whatsapp", {"contact": "mummy"})]], (["Maine Mummy ko message bhej diya."], 1, True)),
+                ("excel mein nayi sheet banao", {}, [[op], [nw], "DONE"], (["Maine X khol diya."], 3, True)),
                 # failed, something to tell, or clicked to get somewhere: the AI goes on
                 (note, {"type_text": "Could not type"}, [[op, ty], "Nahi likh paya."], (["Nahi likh paya."], 2, False)),
                 ("volume kam karke mausam batao", {}, [[vo], [we], "18 degree."], (["18 degree."], 3, False)),
-                ("profiles wali sheet dikhao", {}, [[cl], "DONE"], (["Ho gaya."], 2, True)),
-                ("yaad rakhna aage se aisa mat karna", {}, [[("remember", {"fact": "x"})]], (["Yaad rakh liya."], 1, False)),
+                ("profiles wali sheet dikhao", {}, [[cl], "DONE"], (["Maine X par click kar diya."], 2, True)),
+                ("yaad rakhna aage se aisa mat karna", {}, [[("remember", {"fact": "x"})]], (["Maine ye baat yaad rakh li."], 1, True)),
                 ("mausam batao", {}, [[we], "Haan, ho gaya.", "18 degree."], (["18 degree."], 3, False)),
                 # it claims to be done but did nothing
-                ("wo wala kaam karo yaar", {}, ["DONE", [ty]], (["Ho gaya."], 2, True)),
+                ("wo wala kaam karo yaar", {}, ["DONE", [ty]], (["Maine text likh diya."], 2, True)),
+                ("wo wala kaam karo yaar", {}, ["Khol diya.", [ty]], (["Maine text likh diya."], 2, True)),          # claims what no tool did
+                ("wo wala kaam karo yaar", {}, ["Khol diya.", "Haan, khol diya."], (["Ye nahi ho paya, ek baar phir bolo."], 2, False)),
+                (note, {"type_text": "Could not type"}, [[op, ty], "DONE", [ty], "DONE"], (["Maine X khol diya, par text nahi likh paya."], 4, True)),
+                (note, {"type_text": "Could not type"}, [[op, ty], "Ho gaya.", "Likh nahi paya."], (["Likh nahi paya."], 3, False)),
                 ("wo wala kaam karo yaar", {}, ["DONE", "DONE"], (["Ye nahi ho paya, ek baar phir bolo."], 2, False))):
             self.assertEqual(self._said(text, results, *answers), want, (text, answers))
+
+    def test_every_sentence_says_what_the_tool_answered(self):
+        for n, a, out, want in (
+                ("open_app", {"name": "youtube"}, "Opened youtube.", "Maine YouTube khol diya."),
+                ("open_app", {"name": "chrome"}, "Opened chrome: it was already running and is now in front.", "Maine Chrome saamne la diya."),
+                ("open_url", {"url": "https://www.google.com/search?q=ipl+score"}, "Opened x.", "Maine Google par Ipl Score search kar diya."),
+                ("open_url", {"url": "https://mail.google.com"}, "Opened x.", "Maine Gmail khol diya."),
+                ("open_url", {"url": "", "private": True}, "Opened chrome (new window).", "Maine incognito window khol diya."),
+                ("play_youtube", {"query": "arijit singh"}, "Playing 'arijit singh' on YouTube.", "Maine YouTube par Arijit Singh chala diya."),
+                ("set_volume", {"change": 10}, "Volume set to 60%.", "Maine volume 60 kar diya."),
+                ("click", {"target": "save"}, "Clicked button 'Save as' in Notepad. Something", "Maine Save as par click kar diya."),
+                ("click", {"target": "save"}, "Clicked button 'Save' in Notepad. Nothing visible changed after the click.", "Maine Save par click kiya, par kuch badla nahi."),
+                ("manage_files", {"action": "move", "path": "downloads/a", "to": "documents"}, "Moved a.pdf to C:\\Users\\x\\Documents.", "Maine a.pdf ko Documents mein daal diya."),
+                ("manage_files", {"action": "delete", "path": "a"}, "Moved to the Recycle Bin: a.pdf.", "Maine a.pdf ko delete kar diya."),
+                ("close_app", {"name": "spotify"}, "App not found: nothing called 'spotify' is running.", "Spotify band nahi kar paya, wo chal hi nahi raha."),
+                ("open_app", {"name": "photoshop"}, "App not found: 'photoshop' is not installed on this computer.", "Photoshop nahi khol paya, wo is computer mein install nahi hai.")):
+            self.assertEqual(tell.report([(n, a, out)], True, False), want)
+        self.assertEqual(tell.report([("open_app", {"name": "chrome"}, "Opened chrome.")], True, True, "Sir", True),
+                         "Sir, maine Chrome khol diya, par uski window abhi dikh nahi rahi.")
+        self.assertEqual(tell.report([("open_app", {"name": "chrome"}, "Opened chrome.")], False, True, "Sir"), "Sir, I opened Chrome.")
+        self.assertEqual(tell.doing("open_app", {"name": "chrome"}, True, True), "Chrome khol rahi hoon")
+        for t in tools.schemas():                      # every tool has its words, in both languages
+            args = {k: {"number": 5, "boolean": True}.get(p.get("type"), p.get("enum", ["x"])[0]) for k, p in t["parameters"]["properties"].items()} \
+                if "parameters" in t else {k: 5 if p.get("type") == "number" else p.get("enum", ["x"])[0] for k, p in t["input_schema"]["properties"].items()}
+            for hi in (True, False):
+                self.assertTrue(tell.doing(t["name"], args, hi, False))
+                tell.did(t["name"], args, "ok", hi), tell.not_done(t["name"], args, "failed", hi, True)
+        for text, want in (("Haan, khol diya.", 1), ("Message bhej diya hai.", 1), ("I opened it.", 1), ("Kya likhun?", 0), ("Nahi khol paya.", 0), ("Khol raha hoon.", 0)):
+            self.assertEqual(tell.claims(text), bool(want), text)
+
+    def test_nothing_is_typed_when_the_app_did_not_open(self):
+        ran = []
+        with mock.patch.object(tools, "execute", lambda n, a: ran.append(n) or ("App not found: it is not installed on this computer." if n == "open_app" else "ok")):
+            t = self.main.Turn("x")
+            for n, a in (("open_app", {"name": "photoshop"}), ("press_keys", {"keys": "ctrl+n"}), ("type_text", {"text": "a"})):
+                out = self.a._run_tool(t, n, a)
+            self.assertEqual((ran, fast.failed(out)), (["open_app"], True))
+            time.sleep(.2)                                 # another way, chosen by the AI a moment later
+            self.a._run_tool(t, "press_keys", {"keys": "win"})
+        self.assertEqual(ran, ["open_app", "press_keys"])
+
+    def test_the_sentence_is_voiced_while_the_work_goes_on(self):
+        from core import voice
+        sp, made = voice._Speaker(), []
+        async def say(text, name, limit):
+            made.append(text)
+            await __import__("asyncio").sleep(.3)
+            return b"sound"
+        sp._say = say
+        with mock.patch.object(voice, "_get_speaker", lambda: sp):
+            voice.prepare("Sir, maine Chrome khol diya.", "en-IN-NeerjaNeural", True)
+            time.sleep(.2)
+            t = time.time()
+            self.assertTrue(voice.synthesize("Sir, maine Chrome khol diya.", "en-IN-NeerjaNeural", True))
+            self.assertLess(time.time() - t, .25)
+            voice.synthesize("Sir, maine Chrome khol diya.", "en-IN-NeerjaNeural", True)
+        self.assertEqual(len(made), 1)
+
+    def test_it_waits_for_the_window_before_it_says_so(self):
+        seen = []
+        with mock.patch.object(tools, "execute", lambda n, a: "Opened x."), self._ai("TOOL", "DONE"), \
+                mock.patch.object(tools, "show_result", lambda: seen.append(len([e for e in self.events if e["type"] == "chat"])) or "Could not find the window of x"):
+            self.a.submit("ek kaam karo aur phir doosra")
+            self.assertEqual(self.replies(), ["Maine X khol diya, par uski window abhi dikh nahi rahi."])
+        self.assertEqual(seen, [1])                    # only the request was there
+        says = [(e["status"], e["say"]) for e in self.events if e["type"] == "task"]
+        self.assertEqual(says, [("running", "X khol raha hoon"), ("done", "X khol diya")])
 
     def test_counting_what_is_asked_for(self):
         for t, n in (("chrome kholo", 1), ("volume kam kar do", 1), ("mummy ko message bhej do", 1), ("open chrome", 1),
@@ -979,7 +1078,10 @@ class Turns(unittest.TestCase):
         with mock.patch.object(tools.subprocess, "Popen") as run, mock.patch.object(tools.ctx, "confirm", lambda *_: True):
             tools.execute("power", {"action": "shutdown"})
             self.a.submit("ruko")
-            self.assertEqual(run.call_args.args[0], ["shutdown", "/a"])
+            if winutil.IS_MAC:
+                self.assertTrue(tools.mac._down.finished.is_set())
+            else:
+                self.assertEqual(run.call_args.args[0], ["shutdown", "/a"])
             self.assertFalse(tools.cancel_power())
 
     def test_open_mic_needs_the_name(self):
@@ -1050,11 +1152,12 @@ class Turns(unittest.TestCase):
             self.a._on_heard("aapka gana chala Diya hai", False)
             submit.assert_called_once()
 
-    def test_replies_do_not_repeat_the_request(self):
-        for cfg in (CFG, {"nickname": "Nova", "language": "en-US"}):
-            for name, args in (("open_app", {"name": "zebra"}), ("play_youtube", {"query": "zebra song"}),
-                               ("open_url", {"url": "https://zebra.com"})):
-                self.assertNotIn("zebra", fast.quick_reply(cfg, name, args, "Opened zebra.").lower())
+    def test_a_message_is_not_read_out_again(self):
+        for name, args in (("send_whatsapp", {"contact": "Mummy", "message": "zebra"}), ("type_text", {"text": "zebra"}),
+                           ("open_app", {"name": "notepad", "write": "zebra"}), ("remember", {"fact": "zebra"}),
+                           ("set_reminder", {"minutes": 5, "message": "zebra"})):
+            for hi in (True, False):
+                self.assertNotIn("zebra", (tell.did(name, args, "ok", hi) + tell.doing(name, args, hi, True)).lower())
         self.assertNotEqual((fast.instant("are play button to dabaao", CFG) or [""])[0], "play_youtube")
 
     def test_standing_instructions(self):
@@ -1127,6 +1230,134 @@ class Turns(unittest.TestCase):
         spoken = [e["text"] for e in self.events if e["type"] == "speak"]
         self.assertEqual(spoken, ["Notepad khol raha hoon.", "Version 3.5 hai."])   # each once
         self.assertEqual([e["total"] for e in self.events if e["type"] == "speak_end"], [2])
+
+
+class Pasting(unittest.TestCase):
+    """The clipboard is only given back once the text has arrived, and "Typed." is only said then."""
+
+    def paste(self, *seen):
+        import pyperclip
+        seen, clip, log = list(seen), ["mine"], []
+        gui = mock.Mock()
+        with mock.patch.object(tools, "CONTROL", True), mock.patch.object(tools, "_gui", lambda: gui), mock.patch.object(tools, "_aim", lambda *a: None), \
+                mock.patch.object(tools, "IS_MAC", False), mock.patch.object(tools.screen, "focused", lambda: ("box", False)), \
+                mock.patch.object(pyperclip, "paste", lambda: clip[0]), mock.patch.object(pyperclip, "copy", lambda t: clip.__setitem__(0, t)), \
+                mock.patch.object(tools.screen, "focused_text", lambda: (log.append(clip[0]), seen.pop(0) if len(seen) > 1 else seen[0])[1]):
+            out = tools.type_text("cricket")
+        self.assertEqual(clip, ["mine"])
+        self.assertTrue(all(c == "cricket" for c in log[1:]), log)      # never taken away while the box was still empty
+        return out
+
+    def test_it_waits_for_a_slow_app(self):
+        self.assertEqual(self.paste("", "", "", "", "cricket"), "Typed.")
+        self.assertEqual(self.paste("cricket"), "Typed.")               # written over the same text
+        self.assertEqual(self.paste(None), "Typed.")                    # this box does not tell
+
+    def test_text_that_does_not_arrive_is_not_called_typed(self):
+        out = self.paste("")
+        self.assertIn("cannot be seen", out)
+        self.assertEqual(tell.report([("type_text", {"text": "cricket"}, out)], True, False), "Maine text likh diya, par text box mein dikh nahi raha.")
+
+
+class Voices(unittest.TestCase):
+    """ElevenLabs, played by a little server of our own."""
+
+    def setUp(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        test, self.asked, self.free, self.broken = self, [], False, None
+
+        class Fake(BaseHTTPRequestHandler):
+            def answer(self, status, data):
+                raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                test.asked.append(self.path)
+                if self.headers["xi-api-key"] != "good-key":
+                    return self.answer(401, {"detail": {"status": "invalid_api_key", "message": "Invalid API key"}})
+                if self.path.startswith("/v2/voices"):
+                    return self.answer(200, {"voices": [{"voice_id": "premadeMale1", "name": "George", "category": "premade", "labels": {"gender": "male", "language": "en"}},
+                                                        {"voice_id": "premadeFem01", "name": "Sarah", "category": "premade", "labels": {"gender": "female", "language": "en"}},
+                                                        {"voice_id": "premadeMale2", "name": "Brian", "category": "premade", "labels": {"gender": "male", "language": "en"}},
+                                                        {"voice_id": "premadeFem02", "name": "Alice", "category": "premade", "labels": {"gender": "female", "language": "en"}}]})
+                lang, sex = ("hi" if "language=hi" in self.path else "en"), ("Fem" if "female" in self.path else "Man")
+                self.answer(200, {"voices": [{"voice_id": f"library{lang}{sex}", "name": f"{lang} {sex}", "public_owner_id": "owner1"}]})
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"] or 0))
+                test.asked.append((self.path, raw))
+                if test.broken:
+                    return self.answer(*test.broken)
+                if "/voices/add/" in self.path:
+                    return self.answer(402 if test.free else 200, {"detail": {"status": "free_users_not_allowed", "message": "upgrade"}} if test.free else {"voice_id": "x"})
+                if self.path == "/v1/voices/add":
+                    return self.answer(200, {"voice_id": "myOwnVoice1", "requires_verification": False})
+                self.answer(200, b"ID3" + bytes(400))
+
+            def log_message(self, *a): pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        p = mock.patch.object(eleven, "BASE", f"http://127.0.0.1:{self.server.server_port}")
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(eleven.use, {})
+        __import__("shutil").rmtree(config.DATA_DIR / "voice", ignore_errors=True)
+
+    def test_four_voices_are_found(self):
+        slots, voices = eleven.connect("good-key", {})
+        self.assertEqual({s: v["id"] for s, v in slots.items()}, {"hi_m": "libraryhiMan", "hi_f": "libraryhiFem", "en_m": "premadeMale1", "en_f": "premadeFem01"})
+        self.assertIn("libraryhiMan", [v["id"] for v in voices])
+        self.free = True                                   # the library is closed: voices of the account
+        slots, _ = eleven.connect("good-key", {"en_f": {"id": "myOwnVoice1", "name": "Me"}})
+        self.assertEqual({s: v["id"] for s, v in slots.items()}, {"hi_m": "premadeMale1", "hi_f": "premadeFem01", "en_m": "premadeMale2", "en_f": "myOwnVoice1"})
+        with self.assertRaisesRegex(eleven.Problem, "key galat"):
+            eleven.connect("bad", {})
+
+    def test_speaking_and_falling_back(self):
+        from core import voice
+        told = []
+        eleven.use({"eleven_key": "good-key", "eleven_voices": {"hi_f": {"id": "libraryhiFem"}, "en_m": {"id": "premadeMale1"}}})
+        with mock.patch.object(eleven, "on_problem", told.append), mock.patch.object(voice, "_get_speaker", lambda: mock.Mock(say=lambda t, n: b"free")):
+            free = __import__("base64").b64encode(b"free").decode()
+            self.assertTrue(voice.synthesize("Kaise ho", "en-IN-NeerjaNeural", True).startswith("SUQz"))
+            path, body = self.asked[-1]
+            self.assertIn("/text-to-speech/libraryhiFem/stream", path)
+            self.assertIn(b'"language_code": "hi"', body)
+            n = len(self.asked)
+            voice.synthesize("Kaise ho", "en-IN-NeerjaNeural", True)
+            self.assertEqual(len(self.asked), n)           # the second time it costs nothing
+            self.assertEqual(voice.synthesize("Hello there", "en-IN-NeerjaNeural"), free)      # no voice in that slot
+            self.broken = (401, {"detail": {"status": "quota_exceeded", "message": "no credits"}})
+            self.assertEqual(voice.synthesize("Hello you", "en-IN-PrabhatNeural"), free)
+            n = len(self.asked)
+            self.assertEqual(voice.synthesize("Hello me", "en-IN-PrabhatNeural"), free)
+            self.assertEqual((len(self.asked), len(told)), (n, 1))                             # told once, and left alone
+            self.assertIn("quota", told[0])
+
+    def test_own_voice_and_the_key_stays_here(self):
+        import main
+        api = main.Api.__new__(main.Api)
+        api._assistant = mock.Mock(cfg={}, listener=mock.Mock(ok=True, device_name="x"))
+        r = api.eleven_connect("good-key")
+        self.assertTrue(r["ok"], r)
+        if secret_ready := __import__("core.secret", fromlist=["x"]).AVAILABLE:
+            self.assertNotIn("good-key", config.CONFIG_FILE.read_text())
+        self.assertEqual(config.load()["eleven_key"], "good-key", secret_ready)
+        self.assertNotIn("good-key", str(api.get_state()) + str(r))
+        sound = __import__("base64").b64encode(bytes(30000)).decode()
+        self.assertEqual(api.eleven_add("Meri", "a.mp3", sound)["voice"]["id"], "myOwnVoice1")
+        self.assertFalse(api.eleven_add("Meri", "a.mp3", "AAAA")["ok"])
+        self.assertTrue(api.eleven_pick("hi_m", "myOwnVoice1", "Meri")["ok"])
+        self.assertEqual(config.load()["eleven_voices"]["hi_m"], {"id": "myOwnVoice1", "name": "Meri"})
+        self.assertFalse(api.eleven_pick("hi_m", "../../user", "x")["ok"])
+        self.assertTrue(api.eleven_off()["ok"])
+        self.assertEqual((config.load()["eleven_key"], config.load()["eleven_voices"]), ("", {}))
 
 
 class Streams(unittest.TestCase):

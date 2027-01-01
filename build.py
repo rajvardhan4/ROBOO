@@ -1,11 +1,15 @@
 """
-Build ROBOO.exe for sharing:   python build.py
+Build ROBOO for sharing:   python build.py      (on Windows for Windows, on a Mac for that kind of Mac)
 
 Produces dist/ROBOO/ROBOO.exe (plus its support files) and dist/ROBOO-Windows.zip.
 The person you share it with unzips it and double-clicks ROBOO.exe - no Python
 needed. Each user enters their own API key on first launch.
+On a Mac: dist/ROBOO.app and dist/ROBOO-Mac-AppleSilicon.zip or dist/ROBOO-Mac-Intel.zip.
 """
+import platform
+import plistlib
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,6 +19,7 @@ import speech_recognition
 HERE = Path(__file__).resolve().parent
 DIST = HERE / "dist"
 SR = Path(speech_recognition.__file__).parent
+MAC = sys.platform == "darwin"
 
 # Big libraries that happen to be installed but ROBOO never uses. PyInstaller
 # follows optional imports into them (pyautogui -> cv2, etc.) and the bundle
@@ -30,23 +35,50 @@ PyInstaller.__main__.run([
     "--name=ROBOO",
     "--windowed",                                   # no console window
     "--noconfirm", "--clean",
-    f"--icon={HERE / 'assets' / 'roboo.ico'}",
-    f"--add-data={HERE / 'web'};web",               # the HUD
-    f"--add-data={HERE / 'assets' / 'roboo.ico'};assets",
-    # Google recognition needs only the FLAC encoder, not the offline models.
-    f"--add-binary={SR / 'flac-win32.exe'};speech_recognition",
+    f"--add-data={HERE / 'web'}:web",               # the HUD
     *[f"--exclude-module={m}" for m in EXCLUDE],
-    "--collect-submodules=pycaw",
-    "--collect-submodules=comtypes",
-    "--hidden-import=webview.platforms.edgechromium",
-    "--hidden-import=webview.platforms.winforms",
+    *([
+        f"--icon={HERE / 'assets' / 'roboo.png'}",
+        "--osx-bundle-identifier=io.github.rajvardhan4.roboo",
+        "--hidden-import=webview.platforms.cocoa",
+    ] if MAC else [
+        f"--icon={HERE / 'assets' / 'icon.ico'}",
+        f"--add-data={HERE / 'assets' / 'icon.ico'}:assets",
+        # Google recognition needs only the FLAC encoder, not the offline models.
+        f"--add-binary={SR / 'flac-win32.exe'}:speech_recognition",
+        "--collect-submodules=pycaw",
+        "--collect-submodules=comtypes",
+        "--hidden-import=webview.platforms.edgechromium",
+        "--hidden-import=webview.platforms.winforms",
+    ]),
     f"--distpath={DIST}",
     f"--workpath={HERE / 'build'}",
     f"--specpath={HERE / 'build'}",
 ])
 
+if MAC:
+    from core.config import VERSION
+    app = DIST / "ROBOO.app"
+    plist = app / "Contents/Info.plist"
+    info = plistlib.loads(plist.read_bytes())
+    info.update({
+        "CFBundleShortVersionString": VERSION, "CFBundleVersion": VERSION, "LSMinimumSystemVersion": "14.0",
+        "NSHighResolutionCapable": True,
+        # macOS shows these when it asks the user for permission.
+        "NSMicrophoneUsageDescription": "ROBOO listens to what you ask it to do.",
+        "NSAppleEventsUsageDescription": "ROBOO shuts the Mac down or restarts it when you ask for that.",
+        "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True}})      # its own page, from this computer
+    plist.write_bytes(plistlib.dumps(info))
+    # Without an Apple developer account: signed for nobody in particular, which Apple chips insist on.
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+    zip_path = DIST / f"ROBOO-Mac-{'AppleSilicon' if platform.machine() == 'arm64' else 'Intel'}.zip"
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(zip_path)], check=True)
+    print(f"\nBuilt {app}\nZip   {zip_path}  ({zip_path.stat().st_size / 1e6:.0f} MB)")
+    sys.exit(0)
+
 app = DIST / "ROBOO"
-shutil.copy2(HERE / "assets" / "roboo.ico", app / "roboo.ico")
+shutil.copy2(HERE / "assets" / "icon.ico", app / "roboo.ico")
 (app / "README.txt").write_text(
     "ROBOO - holographic AI assistant\r\n\r\n"
     "1. Double-click ROBOO.exe\r\n"

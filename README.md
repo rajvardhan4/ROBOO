@@ -2,7 +2,7 @@
 
 # ROBOO — your own holographic AI assistant
 
-A JARVIS-style desktop assistant for Windows with a fully animated sci-fi HUD. Name it anything you
+A JARVIS-style desktop assistant for Windows and Mac with a fully animated sci-fi HUD. Name it anything you
 like, plug in **any** AI provider's API key, and talk to it or type to it. It answers out loud and
 can control your computer.
 
@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-You can also double-click `run.bat`. On first launch the setup screen asks for:
+On Windows you can also double-click `run.bat`. On first launch the setup screen asks for:
 
 | Field | What it does |
 |---|---|
@@ -22,9 +22,21 @@ You can also double-click `run.bat`. On first launch the setup screen asks for:
 | API key | Paste any key. The provider is detected from the key's prefix |
 | Provider / Model | Press **SCAN** to list the models your key can use |
 | Voice / Language | Voice for replies, and the language your speech is recognised in |
+| ElevenLabs (optional) | Your own ElevenLabs API key gives ROBOO four human voices: a Hindi man and woman, an English man and woman. Each can be swapped for any voice of your account, a voice ID, or a recording of your own voice (paid ElevenLabs plans only). Without a key the free voices speak |
 
 Change any of these later from **⚙ SETTINGS**, which also has 6 colour themes, "always listening",
 and "speak replies".
+
+## On a Mac
+
+macOS 14 or newer, Apple Silicon or Intel. Download it from the [releases](https://github.com/rajvardhan4/ROBOO/releases), or run it with Python as above.
+
+- The app is not signed by Apple: after the first try, allow it in System Settings → Privacy & Security → **Open Anyway**.
+- macOS asks for three permissions: **Microphone** (to hear you), **Accessibility** (to click and type) and **Screen Recording**
+  (to see the screen). Open ROBOO again afterwards. An update may need them once more.
+- Shortcuts are said and written the Windows way and turned into the Mac's own: ctrl+c becomes ⌘C, alt+f4 becomes ⌘Q. "Notepad" is
+  TextEdit, "file explorer" is the Finder.
+- The API key is kept in your Keychain. Talk from any app with **Ctrl+Option+Space**.
 
 ## Supported AI providers
 
@@ -49,13 +61,13 @@ and "speak replies".
 - **Talk over it** and it stops at once and listens
 - Fast with every AI: clear commands, also several at once ("youtube kholo aur arijit ke gaane chalao"), run without
   the AI, other jobs need one request; with Gemini it asks the model that answers fastest at the moment
-- Small jobs are done without a word; ask "ho gaya kya?" when you want to hear it
+- When a job is finished it says in one sentence what was really done, or what did not work; ask "ho gaya kya?" to hear it again
 - Settings → **Always listening** keeps the mic open; say its name to begin ("Nova, chrome kholo"),
   then go on without it
 
 ## The small window
 While ROBOO works it shrinks to a glass sphere with living plasma in it and voice bars beneath, which stays above every
-other window and never takes the keyboard. No words are shown: it says "ho gaya" when it is finished (with the voice
+other window and never takes the keyboard. A card beside it lists every step while it works, each with a tick or a cross. When it is finished it says what it did (with the voice
 switched off, answers are written under the bars). Red glass means the microphone is muted in Windows. Move it with the
 mouse or say "top left mein jao", "center mein aao", "bade ho jao", "chhote ho jao". It steps aside by itself when it has to
 click something underneath.
@@ -68,7 +80,7 @@ still knows what you talked about before; if it was closed in the middle of a jo
 
 "Khud ko band karo" or "band ho jao" closes ROBOO ("band karo" alone only stops what it is doing).
 
-## Skills (29)
+## Skills (31)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
@@ -95,11 +107,11 @@ A web page or file can contain text meant to trick an AI, so ROBOO does not rely
   close, overwrite or shut down happens **only when your own words asked for it** ("bhejo", "delete karo", ...).
   If a page or a file talks the AI into it, the tool refuses and ROBOO tells you; a plain "haan" then allows it.
 - A shutdown or restart waits 15 seconds: "ruko" calls it off. Password boxes are never filled in.
-- Deleted files go to the Recycle Bin. Files are never overwritten, moves and renames can be
+- Deleted files go to the Recycle Bin (the Trash on a Mac). Files are never overwritten, moves and renames can be
   undone ("wapas karo"), and Windows and program folders are off limits.
 - ROBOO never builds shell commands from the AI's text, and opens only normal web links.
 - Its own settings and common secret files (`.env`, `.ssh`, private keys, ...) cannot be read by the AI.
-- The API key is encrypted for your Windows account.
+- The API key is encrypted for your Windows account, or kept in the Keychain on a Mac.
 
 This makes tricks much harder, not impossible, and ROBOO can mishear you: keep an eye on it for things that cannot be undone.
 
@@ -109,7 +121,7 @@ This makes tricks much harder, not impossible, and ROBOO can mishear you: keep a
 |---|---|
 | Your voice while the mic is listening (always, with *Always listening* on) | Google speech recognition |
 | Your messages, tool results, files, the names of open apps and the title of the window in front (not private windows), and names or pictures of what is on screen when you ask about it or have it click | the AI provider you chose |
-| The text of spoken replies | Microsoft (edge-tts voices) |
+| The text of spoken replies | Microsoft (edge-tts voices), or ElevenLabs when you gave its key |
 | Searches, city names | DuckDuckGo, YouTube, wttr.in |
 
 The chat, memory and reminders are plain files in `data/`. **RESET** deletes the chat.
@@ -119,7 +131,7 @@ The chat, memory and reminders are plain files in `data/`. **RESET** deletes the
 ```
 main.py              pywebview window + JS bridge (Api) + Assistant (turn loop)
 core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessions + tool loop
-core/tools.py        the 29 skills, each a function + JSON schema
+core/tools.py        the 31 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
@@ -130,7 +142,10 @@ core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
 core/winutil.py      windows, focus, folders;  core/reminders.py, core/history.py
-tests/               python -m unittest discover tests
+core/eleven.py       optional ElevenLabs voices
+core/tell.py         says what was really done, from the tools' own answers
+core/mac.py          all of that for macOS: windows, Accessibility, mouse, keyboard, Keychain
+tests/               python -m unittest discover tests;  mac_live.py tries a real Mac (GitHub's, see .github/workflows)
 web/index.html       HUD layout
 web/style.css        themes, chamfered holo panels, glow, motion
 web/hud.js           canvas renderers: reactor, particle sphere, globe, radar, gauges, waveform

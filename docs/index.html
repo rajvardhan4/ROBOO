@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ROBOO — Holographic AI Assistant</title>
-<meta name="description" content="ROBOO is a voice-first AI assistant for Windows with a sci-fi HUD. Name it, plug in any AI, and talk to it.">
+<meta name="description" content="ROBOO is a voice-first AI assistant for Windows and Mac with a sci-fi HUD. Name it, plug in any AI, and talk to it.">
 <link rel="icon" href="logo.png">
 <meta property="og:title" content="ROBOO — Holographic AI Assistant">
-<meta property="og:description" content="Talk to your Windows PC: it clicks, types, searches and answers.">
+<meta property="og:description" content="Talk to your PC or Mac: it clicks, types, searches and answers.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://rajvardhan4.github.io/ROBOO/">
 <meta property="og:image" content="https://rajvardhan4.github.io/ROBOO/logo.png">
@@ -38,7 +38,7 @@
   .btn.ghost { border: 1px solid var(--dim); color: var(--c); background: rgba(var(--rgb),.06); }
   .btn.ghost:hover { background: rgba(var(--rgb),.16); }
   .meta { margin-top: 12px; font-family: "Share Tech Mono"; font-size: 13px; color: var(--dim); }
-  .logo-big { width: 100%; max-width: 380px; justify-self: center; filter: drop-shadow(0 0 45px rgba(255,180,80,.4)); animation: float 6s ease-in-out infinite; }
+  .logo-big { width: 100%; max-width: 380px; justify-self: center; filter: drop-shadow(0 0 45px rgba(90,150,255,.45)); animation: float 6s ease-in-out infinite; }
   @keyframes float { 50% { transform: translateY(-14px); } }
   section { padding: 50px 0; }
   h2 { font-family: Orbitron; font-weight: 800; letter-spacing: 5px; font-size: 24px; color: var(--c); margin-bottom: 24px; display: flex; align-items: center; gap: 12px; }
@@ -80,12 +80,13 @@
     <div>
       <div class="kicker">// PERSONAL NEURAL INTERFACE</div>
       <h1>MEET <span>ROBOO</span></h1>
-      <p class="lead">A voice-first AI assistant for Windows with a holographic sci-fi HUD. Give it a name, plug in any AI, then just talk. It opens apps, searches the web, plays music and controls your PC.</p>
+      <p class="lead">A voice-first AI assistant for Windows and Mac with a holographic sci-fi HUD. Give it a name, plug in any AI, then just talk. It opens apps, searches the web, plays music and controls your computer.</p>
       <div class="cta">
         <a class="btn primary" id="dl" href="https://github.com/rajvardhan4/ROBOO/releases/latest/download/ROBOO-Windows.zip">&#x2B07; DOWNLOAD FOR WINDOWS</a>
+        <a class="btn primary" id="dlmac" href="https://github.com/rajvardhan4/ROBOO/releases/latest/download/ROBOO-Mac-AppleSilicon.zip">&#x2B07; DOWNLOAD FOR MAC</a>
         <a class="btn ghost" href="#install">HOW TO INSTALL</a>
       </div>
-      <div class="meta">Windows 10 / 11 · free · no Python needed · <a href="https://github.com/rajvardhan4/ROBOO/releases">all releases</a></div>
+      <div class="meta">Windows 10 / 11 · macOS 14 or newer (M1 and later; <a href="https://github.com/rajvardhan4/ROBOO/releases/latest/download/ROBOO-Mac-Intel.zip">Intel Macs here</a>) · free · no Python needed · <a href="https://github.com/rajvardhan4/ROBOO/releases">all releases</a></div>
     </div>
     <img class="logo-big" src="logo.png" alt="ROBOO logo">
   </div>
@@ -95,7 +96,7 @@
     <div class="grid">
       <div class="card"><b>TALK, IT ACTS</b><p>Press the mic or Ctrl+Space and speak in English, Hindi or Hinglish. ROBOO answers out loud.</p></div>
       <div class="card"><b>ANY AI</b><p>Works with Gemini (free), Claude, OpenAI, Groq, OpenRouter, DeepSeek, Mistral, or local Ollama. Paste a key and it detects the provider.</p></div>
-      <div class="card"><b>CONTROLS YOUR PC</b><p>Opens apps and sites, incognito windows, volume, brightness, media, lock, typing and shortcuts. Moves, renames and deletes files (to the Recycle Bin).</p></div>
+      <div class="card"><b>CONTROLS YOUR COMPUTER</b><p>Opens apps and sites, incognito windows, volume, brightness, media, lock, typing and shortcuts. Moves, renames and deletes files (to the Recycle Bin or Trash).</p></div>
       <div class="card"><b>HANDS-FREE</b><p>"Settings button dabao", "neeche scroll karo": it finds buttons and links on screen and clicks them. Talk over it and it stops and listens.</p></div>
       <div class="card"><b>WEB &amp; INFO</b><p>Live web search, weather, YouTube, and it can look at your screen and explain what it sees.</p></div>
       <div class="card"><b>YOUR NAME FOR IT</b><p>Call it Jarvis, Friday, Nova or anything else. It remembers what you tell it about yourself.</p></div>
@@ -114,7 +115,7 @@
   </section>
 
   <section id="install">
-    <h2>INSTALL IN 1 MINUTE</h2>
+    <h2>INSTALL ON WINDOWS</h2>
     <div class="steps">
       <div class="step"><div><b>Download</b> <code>ROBOO-Windows.zip</code> with the button above.</div></div>
       <div class="step"><div><b>Unzip it</b>: right-click the zip, choose <code>Extract All</code>, and open the <code>ROBOO</code> folder.</div></div>
@@ -122,15 +123,23 @@
       <div class="step"><div><b>Set it up:</b> pick a nickname and paste an API key. A free Gemini key takes 30 seconds at <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>.</div></div>
       <div class="step"><div><b>Talk.</b> Press the big mic or <code>Ctrl+Space</code> and say "Chrome kholo" or "aaj ka weather batao".</div></div>
     </div>
+    <h2 style="margin-top:42px">INSTALL ON A MAC</h2>
+    <div class="steps">
+      <div class="step"><div><b>Download</b> the Mac version with the button above and double-click the zip.</div></div>
+      <div class="step"><div><b>Drag <code>ROBOO</code> into <code>Applications</code></b> and open it. macOS will refuse the first time, because the app is free and not signed by Apple.</div></div>
+      <div class="step"><div><b>Allow it once:</b> <code>System Settings</code> &rarr; <code>Privacy &amp; Security</code> &rarr; scroll down &rarr; <code>Open Anyway</code>.</div></div>
+      <div class="step"><div><b>Give it permission</b> when macOS asks: <code>Microphone</code> to hear you, <code>Accessibility</code> to click and type, <code>Screen Recording</code> to see the screen. Then open ROBOO again.</div></div>
+      <div class="step"><div><b>Set it up and talk,</b> the same way as on Windows. From any other app the shortcut is <code>Ctrl+Option+Space</code>.</div></div>
+    </div>
   </section>
 
   <section id="faq">
     <h2>FAQ</h2>
-    <details><summary>Does it work on Android / iPhone?</summary><p>Not yet. ROBOO controls a Windows PC, so it runs on Windows 10 and 11 only. You can still open this page on your phone and send the link to your computer.</p></details>
+    <details><summary>Does it work on Android / iPhone?</summary><p>Not yet. ROBOO controls a computer, so it runs on Windows 10 and 11 and on Macs with macOS 14 or newer. You can still open this page on your phone and send the link to your computer.</p></details>
     <details><summary>Is it free?</summary><p>Yes. The app is free. The AI is whichever key you bring, and Google's Gemini key has a free tier.</p></details>
-    <details><summary>Where is my API key stored?</summary><p>Only on your PC, encrypted for your Windows account. It is sent only to the AI provider you chose.</p></details>
-    <details><summary>What does ROBOO send over the internet?</summary><p>Your voice goes to Google to be turned into text (all the time, if you switch on Always Listening). Your messages, files you ask about, the names of open apps and the title of the window in front, and what is on screen when you ask about it or have it click, go to the AI provider you chose. The text of spoken replies goes to Microsoft for the voice. Searches go to DuckDuckGo or YouTube.</p></details>
-    <details><summary>Windows says the app is unrecognised</summary><p>That is SmartScreen warning about any new, unsigned app. Click More info, then Run anyway. The full source code is on GitHub if you want to check it.</p></details>
+    <details><summary>Where is my API key stored?</summary><p>Only on your computer: encrypted for your Windows account, or in the Keychain on a Mac. It is sent only to the AI provider you chose.</p></details>
+    <details><summary>What does ROBOO send over the internet?</summary><p>Your voice goes to Google to be turned into text (all the time, if you switch on Always Listening). Your messages, files you ask about, the names of open apps and the title of the window in front, and what is on screen when you ask about it or have it click, go to the AI provider you chose. The text of spoken replies goes to Microsoft for the voice, or to ElevenLabs if you add its key. Searches go to DuckDuckGo or YouTube.</p></details>
+    <details><summary>Windows or macOS warns about the app</summary><p>That is SmartScreen warning about any new, unsigned app. Click More info, then Run anyway. On a Mac, use Open Anyway in System Settings, Privacy &amp; Security. After an update macOS may ask for the permissions again. The full source code is on GitHub if you want to check it.</p></details>
   </section>
 
   <footer>ROBOO · open source on <a href="https://github.com/rajvardhan4/ROBOO">GitHub</a></footer>

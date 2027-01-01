@@ -37,6 +37,10 @@ def protected(f: Path) -> bool:
     """Windows, programs, app data, whole drives, and the user's main folders themselves."""
     env = [os.environ.get(k) for k in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)",
                                        "ProgramData", "APPDATA", "LOCALAPPDATA")]
+    if winutil.IS_MAC and any(f.is_relative_to(d) for d in (
+            *map(Path, ("/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/opt", "/var")),
+            Path.home().resolve() / "Library")) and not f.is_relative_to("/private/var/folders"):
+        return True
     keep = [Path.home()] + [winutil.user_folder(n) for n in winutil._SHELL]
     return any(f.is_relative_to(Path(e).resolve()) for e in env if e) \
         or any(k.resolve().is_relative_to(f) for k in keep)
@@ -82,11 +86,19 @@ class _FileOp(ctypes.Structure):
 
 def recycle(files: list[Path]) -> list[Path]:
     """Send to the Recycle Bin. Returns the ones that are still there."""
+    if winutil.IS_MAC:
+        from core import mac
+        mac.trash(files)
+        return _gone(files)
     names = ctypes.create_unicode_buffer("\0".join(map(str, files)) + "\0")
     # ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI | WANTNUKEWARNING: the last one makes
     # Windows ask if something does not fit in the bin and would be gone for good.
     op = _FileOp(None, 3, ctypes.cast(names, ctypes.c_void_p), None, 0x40 | 0x10 | 0x4 | 0x400 | 0x4000)
     ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    return _gone(files)
+
+
+def _gone(files: list[Path]) -> list[Path]:
     left = [f for f in files if f.exists()]
     if len(left) < len(files):
         _done.append(("delete", [(f, f) for f in files if f not in left]))
@@ -99,8 +111,8 @@ def undo() -> str:
     kind, pairs = _done[-1]
     names = ", ".join(old.name for _, old in pairs[:5])
     if kind == "delete":
-        return (f"Could not undo by itself: {names} went to the Recycle Bin. The user can open the "
-                "Recycle Bin, right-click it and choose Restore.")
+        return (f"Could not undo by itself: {names} went to the {winutil.BIN}. The user can open the {winutil.BIN}, "
+                f"right-click it and choose {'Put Back' if winutil.IS_MAC else 'Restore'}.")
     if kind == "copy":
         left = recycle([new for new, _ in pairs if new.exists()])
         if left:

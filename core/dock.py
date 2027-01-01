@@ -9,7 +9,7 @@ from ctypes import wintypes
 from typing import Callable
 
 from core import winutil
-from core.pill import Pill
+from core.pill import MacPill, Pill
 
 GAP = 14                                         # CSS pixels to the edge of the screen
 SPOTS = ("top-left", "top", "top-right", "left", "center", "right",
@@ -53,7 +53,7 @@ class Dock:
         self.spot, self.mini, self._away = spot, False, ""       # _away: where it stepped aside to
         self._lock = threading.RLock()
         self._hwnd = None
-        self.pill = Pill(on, self._dragged)
+        self.pill = (MacPill if winutil.IS_MAC else Pill)(on, self._dragged)
 
     @property
     def hwnd(self):
@@ -77,7 +77,9 @@ class Dock:
     def _place(self, near=None) -> None:
         l, t, r, b = near or self.pill.box()
         area = self._area((l + r) // 2, (t + b) // 2)
-        self.pill.place(*spot_xy(self._away or self.spot, area, self.pill.size, round(GAP * self.pill.scale)))
+        x, y = spot_xy(self._away or self.spot, area, self.pill.size, round(GAP * self.pill.scale))
+        self.pill.left = x + self.pill.size[0] / 2 > (area[0] + area[2]) / 2        # the card goes where there is room
+        self.pill.place(x, y)
 
     # -- shapes --------------------------------------------------------------
     def shrink(self) -> None:
@@ -91,7 +93,7 @@ class Dock:
                         else winutil.box(before) if before else winutil.box(h))
             self.pill.show(True)
             self.changed(True)
-            _u().ShowWindow(h, 0)
+            self._hide(h)
             if before:
                 winutil.focus(before)
 
@@ -102,13 +104,19 @@ class Dock:
                 return
             self.mini = False
             x, y = self.pill.box()[:2]
-            l, t, r, b = self._area(x, y)
-            _u().ShowWindow(h, 9 if _u().IsIconic(h) else 5)
-            _u().SetWindowPos(h, None, l, t, r - l, b - t, 0x0004 | 0x0040)
-            self.repaint()
+            self._unhide(h, self._area(x, y))
             self.pill.show(False)
             self.changed(False)
             winutil.focus(h)
+
+    def _hide(self, h) -> None:
+        _u().ShowWindow(h, 0)
+
+    def _unhide(self, h, area: tuple) -> None:
+        l, t, r, b = area
+        _u().ShowWindow(h, 9 if _u().IsIconic(h) else 5)
+        _u().SetWindowPos(h, None, l, t, r - l, b - t, 0x0004 | 0x0040)
+        self.repaint()
 
     # -- places --------------------------------------------------------------
     def move(self, spot: str) -> None:
@@ -130,7 +138,7 @@ class Dock:
         with self._lock:
             if not self.mini:
                 return
-            l, t, r, b = self.pill.box()
+            l, t, r, b = self.pill.whole()
             m = round(16 * self.pill.scale)      # the glow around it catches clicks too
             if not (l - m <= x <= r + m and t - m <= y <= b + m):
                 return
@@ -157,6 +165,10 @@ class Dock:
         elif kind in ("chat", "stream"):
             # Never the user's own words: only what ROBOO has to say.
             p.line = ev["text"][-160:] if kind == "stream" else ev["text"] if ev["role"] == "assistant" else ""
+        elif kind == "think":
+            p.begin(ev["say"])
+        elif kind == "task" and ev.get("say"):
+            p.step(ev["id"], ev["say"], ev["status"])
         elif kind == "notice":
             p.line = ev["message"]
         elif kind == "reminder":
@@ -185,3 +197,25 @@ class Dock:
         for cut in (1, 0):
             _u().SetWindowPos(self.hwnd, None, l, t, r - l, b - t - cut, 0x0004 | 0x0010)
             time.sleep(0.12)
+
+
+class MacDock(Dock):
+    """`window`: ROBOO's full window, as macOS knows it (NSWindow)."""
+    window = None
+
+    @property
+    def hwnd(self):
+        return int(self.window.windowNumber()) if self.window else None
+
+    def _area(self, x: int, y: int) -> tuple:
+        return winutil.mac.area(x, y)
+
+    def _hide(self, h) -> None:
+        winutil.mac.on_main(lambda: self.window.orderOut_(None))
+
+    def _unhide(self, h, area: tuple) -> None:
+        winutil.mac.on_main(lambda: self.window.deminiaturize_(None) if self.window.isMiniaturized() else None)
+        winutil.mac.come_forward(self.window)
+
+    def watch(self) -> None:
+        pass                                     # nothing to repaint, and the small window stays on top by itself

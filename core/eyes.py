@@ -13,6 +13,9 @@ from typing import Callable
 
 from core import screen, winutil
 
+if winutil.IS_MAC:
+    from core import mac
+
 _PRIVATE = re.compile(r"incognito|inprivate|private browsing", re.I)
 
 
@@ -24,7 +27,7 @@ class Eyes:
         self._shot_at, self._area = 0.0, None
         self._scan: tuple | None = None          # (window, title, items, when it began, how long it took)
         self._lock = threading.Lock()
-        if winutil.IS_WIN:
+        if winutil.CONTROL:
             threading.Thread(target=self._run, daemon=True, name="eyes").start()
 
     # -- looking -----------------------------------------------------------------
@@ -64,6 +67,10 @@ class Eyes:
             self.changed = began
         with self._lock:
             self._shot, self._shot_at, self._small, self._area = shot, began, small, area
+        if winutil.IS_MAC and not mac.can_see():
+            self.changed = began - .2            # pictures show only the wallpaper then: trust nothing old
+        if winutil.IS_MAC and self._scan and time.time() < self._scan[3] + 3 * self._scan[4]:
+            return                               # reading a big page is slow there: leave the Mac some air
         if hwnd and time.time() - self.changed > .15 and not self._known(hwnd):
             began = time.time()
             found = screen.items(hwnd)
@@ -91,7 +98,7 @@ class Eyes:
     def words(self, names: bool) -> str:
         """The screen in one line for the AI: what is in front, what else is open and, with
         `names`, what can be pressed there."""
-        hwnd = winutil.target() if winutil.IS_WIN else None
+        hwnd = winutil.target() if winutil.CONTROL else None
         if not hwnd:
             return ""
         tidy = lambda s, n: re.sub(r"[()\[\]\s]+", " ", s).strip()[:n]

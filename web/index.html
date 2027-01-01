@@ -187,6 +187,23 @@
       <label class="f">SPEECH LANGUAGE
         <select id="fLang"></select>
       </label>
+      <div class="f span2 settings-only eleven" id="eleven">REAL HUMAN VOICES - ELEVENLABS (OPTIONAL)
+        <div class="keyrow">
+          <input id="eKey" type="password" autocomplete="off" placeholder="Paste your ElevenLabs API key">
+          <button type="button" class="ghost" id="eConnect" onclick="NX.elevenConnect()">CONNECT</button>
+          <button type="button" class="ghost" id="eOff" onclick="NX.elevenOff()">REMOVE</button>
+        </div>
+        <div id="eMsg" class="hint">Without a key the free voices speak. Key: elevenlabs.io &rarr; Developers &rarr; API Keys.</div>
+        <div id="eSlots" class="slots"></div>
+        <details id="eAdd"><summary>+ ADD ANOTHER VOICE, OR YOUR OWN</summary>
+          <div class="keyrow"><input id="eId" maxlength="40" placeholder="Voice ID from the ElevenLabs library">
+            <button type="button" class="ghost" onclick="NX.elevenById()">ADD ID</button></div>
+          <div class="keyrow"><input id="eName" maxlength="40" placeholder="Name of your voice"><input id="eFile" type="file" accept="audio/*">
+            <button type="button" class="ghost" onclick="NX.elevenOwn()">UPLOAD</button></div>
+          <label class="tog"><input type="checkbox" id="eMine"><span></span>THIS IS MY VOICE, OR ITS OWNER AGREED</label>
+          <div class="hint">Your own voice: 1-2 minutes of clear speech, MP3 or WAV. ElevenLabs allows this only on a paid plan.</div>
+        </details>
+      </div>
       <div class="f span2 settings-only">THEME
         <div class="themes" id="themes"></div>
       </div>

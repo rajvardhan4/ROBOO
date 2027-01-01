@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import sys
 from dataclasses import dataclass
 
 # UI Automation control types worth pressing, with the word the AI sees.
@@ -118,10 +119,19 @@ def show_tab(tab) -> None:
     tab[2].GetCurrentPattern(10010).QueryInterface(mod.IUIAutomationSelectionItemPattern).Select()
 
 
-def focused_text() -> str:
-    """What is written in the box the cursor is in ("" when it does not say)."""
+def focused_text() -> str | None:
+    """What is written in the box the cursor is in, None when it does not say."""
     try:
         _, ui = _uia()
-        return str(ui.GetFocusedElement().GetCurrentPropertyValue(30045) or "")      # ValueValue
+        e = ui.GetFocusedElement()
+        return str(e.GetCurrentPropertyValue(30045) or "") if e.GetCurrentPropertyValue(30043) else None      # ValueValue, IsValuePatternAvailable
     except Exception:
-        return ""
+        return None
+
+
+if sys.platform == "darwin":                     # the same questions, answered by the Mac's Accessibility interface
+    from core import mac
+    from core.mac import focused, focused_text, show_tab, tabs  # noqa: F401
+
+    def items(hwnd) -> list[Item]:
+        return [Item(*i) for i in mac.items(hwnd)]

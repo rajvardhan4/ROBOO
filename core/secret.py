@@ -1,4 +1,4 @@
-"""Encrypt the API key for the signed-in Windows user (DPAPI). The settings file
+"""Encrypt the API key for the signed-in Windows user (DPAPI); on a Mac it goes into the Keychain. The settings file
 is then useless on another PC or to another account. It does not protect against
 a program already running as this user."""
 from __future__ import annotations
@@ -6,8 +6,10 @@ from __future__ import annotations
 import base64
 import ctypes
 import os
+import sys
 
-AVAILABLE = os.name == "nt"
+MAC = sys.platform == "darwin"
+AVAILABLE = os.name == "nt" or MAC
 
 
 class _Blob(ctypes.Structure):
@@ -31,10 +33,16 @@ def protect(text: str) -> str:
     """Encrypted form, or "" when there is nothing to encrypt or no DPAPI."""
     if not (text and AVAILABLE):
         return ""
+    if MAC:
+        from core import mac
+        return mac.keep_secret(text)             # the settings file only says where it is
     return base64.b64encode(_crypt("CryptProtectData", text.encode())).decode()
 
 
 def unprotect(enc: str) -> str:
+    if MAC:
+        from core import mac
+        return mac.secret(enc)
     try:
         return _crypt("CryptUnprotectData", base64.b64decode(enc)).decode()
     except Exception:

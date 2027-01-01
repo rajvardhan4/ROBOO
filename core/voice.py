@@ -16,12 +16,16 @@ import http.client
 import json
 import queue
 import re
+import sys
 import threading
+from concurrent.futures import Future
 import time
 import urllib.parse
 from typing import Callable
 
 import numpy as np
+
+from core import eleven
 
 VOICES = [
     ("en-IN-PrabhatNeural", "Prabhat - English (India), male"),
@@ -69,7 +73,7 @@ def split_sentences(text: str, max_parts: int = 4) -> list[str]:
 HINDI = re.compile(r"[\u0900-\u097F]")
 _FEMALE = ("en-IN-NeerjaNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural")
 # Said all the time: voiced once in advance, so they play without any wait.
-COMMON = ("Ho gaya.", "Haan, ho gaya.", "Haan.", "Theek hai.", "Yaad rakh liya.", "Ek second.")
+COMMON = ("Haan.", "Theek hai.", "Yaad rakh liya.", "Ek second.", "Theek hai, rok diya.")
 
 
 _SISTER = {"en-IN-PrabhatNeural": "hi-IN-MadhurNeural", "hi-IN-MadhurNeural": "en-IN-PrabhatNeural",
@@ -161,6 +165,8 @@ class _Speaker:
         self.lines: list[_Line] = []
         self.used = 0.0
         self.cache: dict[tuple[str, str], bytes] = {}
+        self.coming: dict = {}                   # being made right now: asked for twice, made once
+        self.guard = threading.Lock()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="speaker").start()
 
     async def _say(self, text: str, name: str, limit: float) -> bytes:
@@ -189,15 +195,29 @@ class _Speaker:
                 x.cancel()
 
     def say(self, text: str, name: str, limit: float = 6.0) -> bytes:
+        return self.start(text, name, limit).result(limit + 5)
+
+    def start(self, text: str, name: str, limit: float = 6.0) -> Future:
+        """Begin to make the sound, or find it made already."""
         key = (name, text)
-        if key not in self.cache:
-            data = asyncio.run_coroutine_threadsafe(self._say(text, name, limit), self.loop).result(limit + 5)
-            if len(text) > 60:
-                return data
-            if len(self.cache) > 300:
-                self.cache.clear()
-            self.cache[key] = data
-        return self.cache[key]
+        with self.guard:
+            if key in self.cache or key in self.coming:
+                if key not in self.cache:
+                    return self.coming[key]
+                f = Future()
+                f.set_result(self.cache[key])
+                return f
+            f = self.coming[key] = asyncio.run_coroutine_threadsafe(self._say(text, name, limit), self.loop)
+
+        def ready(f):
+            with self.guard:
+                self.coming.pop(key, None)
+                if not f.cancelled() and not f.exception() and len(text) <= 120:
+                    if len(self.cache) > 300:
+                        self.cache.clear()
+                    self.cache[key] = f.result()
+        f.add_done_callback(ready)
+        return f
 
 
 _speaker: _Speaker | None = None
@@ -231,6 +251,9 @@ def synthesize(text: str, voice: str, hinglish: bool = False) -> str | None:
     text = clean_for_speech(text)
     if not text:
         return None
+    own = eleven.say(text, hinglish or bool(HINDI.search(text)), is_female(voice)) if eleven.ready() else None
+    if own:
+        return base64.b64encode(own).decode()
     try:
         return base64.b64encode(_get_speaker().say(text, _neural(text, voice, hinglish))).decode()
     except Exception as e:
@@ -238,8 +261,17 @@ def synthesize(text: str, voice: str, hinglish: bool = False) -> str | None:
         return None
 
 
+def prepare(text: str, voice: str, hinglish: bool = False) -> None:
+    """This will probably be said in a moment: begin with its sound now. Only with the free voices."""
+    if text and not eleven.ready():
+        text = clean_for_speech(text)
+        _get_speaker().start(text, _neural(text, voice, hinglish))
+
+
 def warm_voice(voice: str, common: bool = False, hinglish: bool = False) -> None:
     """Have the connection ready before the first word is needed. Returns at once."""
+    if eleven.ready():
+        return                                   # nothing to open, and every word costs the user
     sp = _get_speaker()
     if not common and time.time() - sp.used < 8:
         return
@@ -363,7 +395,7 @@ class Listener:
     def _candidates(self):
         import sounddevice as sd
         devs, apis = sd.query_devices(), sd.query_hostapis()
-        order = {"Windows WASAPI": 0, "MME": 1, "Windows DirectSound": 2}
+        order = {"Windows WASAPI": 0, "MME": 1, "Windows DirectSound": 2, "Core Audio": 0}
         default = sd.default.device[0] if sd.default.device else None
         cands = [default] if default is not None and default >= 0 else []
         rest = [i for i, d in enumerate(devs) if d["max_input_channels"] > 0
@@ -545,6 +577,14 @@ class Listener:
 
     def _again(self, audio: bytes) -> list[str]:
         """The live connection broke: send the whole recording once more."""
+        if sys.platform == "darwin":             # the packed FLAC program does not run on every Mac
+            h, end = _Hearing(self.language, [audio]), time.time() + 12
+            h.finish()
+            while h.texts is None and not h.failed and time.time() < end:
+                time.sleep(.05)
+            if h.texts is None:
+                self.on_error("Could not reach the speech service. Check the internet, or type instead.")
+            return h.texts or []
         import speech_recognition as sr
         try:
             rec = sr.Recognizer()

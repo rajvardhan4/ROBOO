@@ -2,7 +2,7 @@
 ROBOO - a personal AI assistant with a holographic HUD.
 
 Python runs the brain (any AI provider + tools + voice); the interface is an
-HTML/Canvas page rendered by Edge WebView2 through pywebview. The two talk
+HTML/Canvas page rendered by Edge WebView2 (WebKit on a Mac) through pywebview. The two talk
 over pywebview's JS bridge: the page calls methods on `Api`, Python pushes
 events with `NX.on({...})`.
 """
@@ -43,6 +43,14 @@ def _unblock_bundle() -> None:
 
 _unblock_bundle()
 
+if sys.platform == "darwin":                     # the packed app finds no certificates by itself
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    # The server for ROBOO's own page looks up the name of 127.0.0.1. A Mac asks the whole local network for it:
+    # half a minute of waiting, and a question to the user about "devices on local networks".
+    import socket
+    socket.getfqdn = lambda name="": name or "localhost"
+
 # Let the page play the assistant's voice without a click first. DirectComposition
 # is off because on some GPU drivers it presents a frameless WebView2 window as
 # solid black; GPU rasterisation stays on, so the animations stay smooth.
@@ -53,11 +61,19 @@ os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 import psutil
 import webview
 
-from core import (config, consent, dock, eyes, fast, hindi, history, memory, pointer, providers, reminders, tools, voice,
-                  winutil)
+from core import (config, consent, dock, eleven, eyes, fast, hindi, history, memory, pointer, providers, reminders, tell, tools,
+                  voice, winutil)
 from core.config import RES_DIR
 
+if winutil.IS_MAC:
+    from core import mac
+
 APP_NAME = "ROBOO"
+
+
+_MAC_NOTE = """- This is a Mac. Write shortcuts the Windows way (ctrl+t, ctrl+s): press_keys turns them into the Mac's own. \
+"Notepad" is TextEdit here, "file explorer" is Finder, and deleted files go to the Trash.
+"""
 
 
 def system_prompt(cfg: dict, unfinished: list | tuple = ()) -> str:
@@ -73,7 +89,7 @@ what is missing now, without repeating steps that are done. A message that was o
 sent: look, or ask, before sending it again. Any other request has nothing to do with it: just do that.
 
 """
-    return f"""You are {nick}, a personal AI assistant that lives on {user}'s Windows computer - \
+    return f"""You are {nick}, a personal AI assistant that lives on {user}'s {'Mac' if winutil.IS_MAC else 'Windows computer'} - \
 in the spirit of JARVIS: quick, sharp and completely dependable.
 
 Your name is {nick}. The user's name is {user}. Address them as "{address}" now and then, naturally.
@@ -84,10 +100,14 @@ anything below except the safety rules:
 
 Your replies are spoken aloud through a voice, so:
 - When the request was only to DO something and the tools have done it, answer with the single word DONE and \
-nothing else; {user} then hears "ho gaya". Say nothing before or while you work. Never answer DONE for \
+nothing else. {user} then hears one sentence about what was really done, made from the tools' own answers ("maine \
+Chrome khol diya"), so never write such a sentence yourself. Say nothing before or while you work. Never answer DONE for \
 something you did not do with a tool, and write no text before a tool call. Speak only to answer a question, when \
 something went wrong, or when you need to know something.
-- When {user} asks whether it is done ("hua kya?"), say so truthfully: "Haan, ho gaya."
+- When {user} asks whether it is done ("hua kya?"), look at what the tools answered and tell the truth, also when \
+something did not work.
+- DONE is only for a goal that was reached. A tool that answered "failed", "could not", "not found" or "nothing visible \
+changed" did not do it: try another way, or say in a few words what did not work.
 - Be brief: at most about twelve words, one sentence. More only when the user asks for an explanation.
 - NEVER repeat, quote or paraphrase what the user just said, and never announce what you are doing.
 - Talk the way people really talk: everyday spoken words, the way a friend would say it on the phone. \
@@ -127,7 +147,7 @@ answers with what is new on the screen: go on from that, and call screen_items o
 things by hand: drag. Never fill in passwords or codes.
 - To do something inside an app (new tab, save), use press_keys with its shortcut \
 (new tab = ctrl+t, save = ctrl+s, find = ctrl+f, address bar = ctrl+l, close tab = ctrl+w).
-- Files: manage_files moves, copies, renames, deletes, makes folders and undoes ("wapas karo"). A rough \
+{_MAC_NOTE if winutil.IS_MAC else ""}- Files: manage_files moves, copies, renames, deletes, makes folders and undoes ("wapas karo"). A rough \
 name is enough; if it answers that several match, ask {user} which one.
 - What {user} said is what you do: never ask "shall I?" or "are you sure?", call the tool. Do exactly that, with \
 their exact words for a message or a text, nothing added. The one exception is deleting: call the tool \
@@ -246,9 +266,11 @@ class Turn:
         self.reply = ""
         self.quiet = False                     # done, and the user can see it: nothing to say
         self.speech: Speech | None = None
+        self.wants = False                     # an action is asked for: then "kar diya" needs one
         self.begun = False                     # something was said or done: too late to take it back
         self.merged = False                    # the user went on talking: it is part of the next turn
         self.cut = False                       # the user talked over the answer
+        self.unopened = 0.0                    # when something failed to open
         self.fresh = False                     # first words of a new conversation
         self.held: str | None = ""             # start of a reply: it may turn out to be SKIP or DONE
 
@@ -259,6 +281,9 @@ class Turn:
             self.held += text
             if self.held.strip().startswith("DONE") or any(w.startswith(self.held.strip(" .!\n")) for w in ("SKIP", "DONE")):
                 return
+            if self.wants or self.acted:         # "khol diya": first see whether that is so
+                if not re.search(r"[.!?](?:\s|$)|\n", self.held.strip() + " ") or tell.claims(self.held):
+                    return
             text, self.held = self.held, None
         self.speech.feed(text)
 
@@ -270,6 +295,10 @@ class Turn:
             self.quiet = self.quiet or not rest or (self.held or "").strip().startswith("DONE")
             reply = rest or "Ho gaya."
         self.reply = reply
+
+    @property
+    def acted(self) -> bool:
+        return any(n not in fast.READ_ONLY for n, _, _ in self.tools)
 
     @property
     def skipped(self) -> bool:
@@ -294,7 +323,7 @@ class Assistant:
         self._said = ""                            # the user's own words that count for what is done now
         self._offers: dict[tuple, float] = {}      # what a "haan" would allow, and since when
         self._allowed: set[tuple] = set()
-        self._quiet_end = False                    # the last turn did its job without a word
+        self._did = ""                             # what the last turn did, if it only did something
         self._early: Turn | None = None            # started during a pause, waiting to hear that it was the end
         self.barged: str | None = None             # the speech the user is talking over
         self.hinglish = any(hindi.is_hinglish(m["text"]) for m in history.load()[-6:] if m["role"] == "user")
@@ -494,6 +523,7 @@ class Assistant:
         """One turn, stepping to another model when the current one is overloaded,
         rate-limited or retired - the way a busy model should never stall you."""
         tried, plain = 0, turn.text              # `text` also carries the time and the screen
+        turn.wants = fast.wants_action(plain)
         while True:
             if turn.cancelled.is_set():
                 raise Cancelled
@@ -518,6 +548,16 @@ class Assistant:
                     if self._empty(turn, reply):
                         turn.held = ""
                         return "Ye nahi ho paya, ek baar phir bolo."
+                elif turn.wants and not turn.acted and tell.claims(reply):
+                    turn.held = ""               # it says so, but no tool did anything
+                    reply = ask("(You called no tool, so nothing has been done. Do it now with the tools, or say that you cannot.)")
+                    if not turn.acted and (tell.claims(reply) or self._empty(turn, reply)):
+                        turn.held = ""
+                        return "Ye nahi ho paya, ek baar phir bolo."
+                elif (bad := tell.open_failures(turn.tools)) and (tell.claims(reply) or reply.strip(" .!\n").endswith("DONE")):
+                    turn.held = ""
+                    reply = ask(f"(Not everything worked. {bad[-1][0]} answered: {bad[-1][2][:200]} Do that in another way now, "
+                                "or say in a few words what did not work.)")
                 return reply
             except providers.ProviderError as e:
                 if turn.cancelled.is_set():
@@ -585,16 +625,15 @@ class Assistant:
         done += ["type_text" for n, a, _ in turn.tools if n == "open_app" and a.get("write")]
         if len(done) < fast.parts(text, turn.tools) or (set(done) <= {"open_app"} and not fast.opening(text)):
             return None
-        cfg = self._tongue(text)
-        say = list(dict.fromkeys(filter(None, (fast.aloud(cfg, n, a) for n, a, _ in turn.tools))))
+        say = next(filter(None, (fast.aloud(self._tongue(text), n, a) for n, a, _ in turn.tools)), None)
         turn.quiet = not say
-        return " ".join(say) or (fast.quick_reply(cfg, *calls[0]) if len(calls) == 1 else None) or "Ho gaya."
+        return say or "DONE"                     # what was done is then told by _report()
 
-    def _seen(self, turn: Turn, text: str, name: str, args: dict, out: str) -> str | None:
-        """The short answer to a simple action. It is only written: the user sees the result."""
-        r = fast.quick_reply(self._tongue(text), name, args, out)
-        turn.quiet = bool(r) and not (name == "power" and args.get("action") != "lock")
-        return r
+    def _report(self, turn: Turn, unseen: bool = False, call: bool = True, more: list = ()) -> str:
+        """What this turn really did, in one sentence: "Sir, maine Chrome khol diya."."""
+        hi = self.hinglish or fast._hinglish(self.cfg)
+        return tell.report([*turn.tools, *more], hi, voice.is_female(self.cfg.get("voice", "")),
+                           (self.cfg.get("call_me") or "").strip() if call else "", unseen) or ("Ho gaya." if hi else "Done.")
 
     def _tongue(self, text: str) -> dict:
         """The settings, with the language this sentence was really spoken in."""
@@ -602,12 +641,7 @@ class Assistant:
 
     def _summary(self, turn: Turn) -> str:
         """A spoken result for actions that ran before the AI could phrase one."""
-        bad = [o for n, _, o in turn.tools if fast.failed(o)]
-        if bad:
-            return "Poora nahi hua: " + bad[0][:160]
-        said = [fast.quick_reply(self.cfg, n, a, o) for n, a, o in turn.tools if n != "wait"]
-        said = [s for s in said if s and s not in ("Ho gaya.", "Done.")]
-        return " ".join(dict.fromkeys(said)) or "Ho gaya."
+        return self._report(turn)
 
     def _instant(self, turn: Turn, text: str) -> str | None:
         """Everyday commands that need no AI: run them now (see core/fast.py)."""
@@ -624,15 +658,14 @@ class Assistant:
         for name, args in steps[:-1]:
             out = self._run_tool(turn, name, args)
             if fast.failed(out):
-                return f"Poora nahi hua: {out[:160]}"
+                return self._report(turn)
         name, args = steps[-1]
         out = self._run_tool(turn, name, args)
         if name == "click" and "not found" in out:
             turn.tools = []                      # nothing happened: the AI can work out what is meant
             return None
-        if name == "click" and "Nothing visible changed" in out:
-            return "Click kar diya, par screen par kuch badla nahi."
-        return self._seen(turn, text, name, args, out) or out
+        return fast.aloud(self._tongue(text), name, args) if not fast.failed(out) and name == "power" and args.get("action") != "lock" \
+            else "DONE"
 
     def _local_command(self, turn: Turn, text: str) -> str | None:
         """When no AI is reachable, still handle 'open X' / 'X kholo' / 'play X'."""
@@ -643,12 +676,13 @@ class Assistant:
              or re.match(r"^(.+?)\s+(?:kholo|khol do|khol|open karo|open kar do|open kr do|"
                          r"open kro|chalu karo|start karo)$", t, re.I))
         if m:
-            return self._run_tool(turn, "open_app", {"name": m.group(1).strip()}) + \
-                " (AI abhi busy hai, isliye seedha khola.)"
+            self._run_tool(turn, "open_app", {"name": m.group(1).strip()})
+            return "DONE"
         m = (re.match(r"^play\s+(.+)$", t, re.I)
              or re.match(r"^(.+?)\s+(?:chalao|play karo|play kro|bajao)$", t, re.I))
         if m:
-            return self._run_tool(turn, "play_youtube", {"query": m.group(1).strip()})
+            self._run_tool(turn, "play_youtube", {"query": m.group(1).strip()})
+            return "DONE"
         return None
 
     def stop(self) -> None:
@@ -672,6 +706,8 @@ class Assistant:
         self._catalog = None
         self.listener.language = self.cfg.get("language", "en-IN")
         self.listener.auto = bool(self.cfg.get("auto_listen"))
+        eleven.use(self.cfg)
+        eleven.on_problem = lambda m: self.emit("notice", {"title": "ELEVENLABS", "message": m})
         self.pill_prefs()
         self._warmed = 0.0
         self._limited = 0.0                      # the AI's limit per minute was reached: until then
@@ -775,6 +811,8 @@ class Assistant:
     def _show(self, turn: Turn) -> None:
         turn.shown = True
         self.emit("chat", {"role": "user", "text": turn.text, "source": "voice" if turn.voice else turn.source})
+        hi = self.hinglish or fast._hinglish(self.cfg)
+        self.emit("think", {"say": f"Samajh {'rahi' if voice.is_female(self.cfg.get('voice', '')) else 'raha'} hoon" if hi else "Thinking"})
         self.state("THINKING")
 
     # -- the user talks over ROBOO --------------------------------------------
@@ -924,10 +962,12 @@ class Assistant:
             return self.leave()
         if self.busy and fast.stop_command(text, nick):
             return self.stop()
-        if fast.asks_done(text, nick) and (self.busy or self._quiet_end):
+        if fast.asks_done(text, nick) and (self.busy or self._did):
             self.emit("chat", {"role": "user", "text": text, "source": "voice" if source != "text" else source})
             doing = "rahi" if voice.is_female(self.cfg.get("voice", "")) else "raha"
-            return self.say(f"Abhi kar {doing} hoon." if self.busy else "Haan, ho gaya.")
+            d = self._did
+            return self.say(f"Abhi kar {doing} hoon." if self.busy else f"Haan, m{d[1:]}" if d.startswith("Maine") else
+                            f"Yes, {d}" if d.startswith("I ") else d)
         turn = self._turn
         if self.busy and turn and not turn.done.is_set():
             if turn.text.lower() == text.lower() and source != "text":
@@ -986,6 +1026,7 @@ class Assistant:
                 self.speech_over()
                 continue
             history.add(turn.text, turn.reply)
+            self._did = self._report(turn, call=False) if turn.quiet else ""
             if turn.resumes or (len(turn.text.split()) < 5 and consent.no(turn.text)):
                 self.unfinished = []
             called = {n for n, _, _ in turn.tools}
@@ -995,11 +1036,7 @@ class Assistant:
             if "remember" in called:
                 self.cfg = config.load()
                 self.session = None              # the next request starts with it in mind
-            self._quiet_end = turn.quiet
-            if turn.tools:
-                threading.Thread(target=tools.show_result, daemon=True).start()
-            if turn.quiet:                       # the work can be seen: two words say that it is finished
-                turn.reply = "Ho gaya." if self.hinglish or fast._hinglish(self.cfg) else "Done."
+            if turn.quiet:
                 speech.feed(turn.reply)
             elif turn.reply not in re.sub(r"\s+", " ", speech.shown):
                 speech.feed("\n" + turn.reply)    # not streamed: an instant command or an error
@@ -1060,7 +1097,16 @@ class Assistant:
         if self.may_begin(turn):
             if reply.startswith(("AI provider error", "Kuch gadbad")):
                 self.session = None
+            if turn.acted and tell.claims(reply) and not any(n in fast.READ_ONLY - fast.HELPERS for n, _, _ in turn.tools):
+                reply = "DONE"                   # its own words for "done": ours are checked
             turn.finish(reply)
+            if turn.quiet:                       # only say that it is open once it can be seen
+                problem = tools.show_result()
+                turn.reply = self._report(turn, "Could not find the window" in (problem or ""))
+                if turn.cancelled.is_set():
+                    return
+            elif turn.tools:
+                threading.Thread(target=tools.show_result, daemon=True).start()
             turn.done.set()
 
     def _run_tool(self, turn: Turn, name: str, args: dict) -> str:
@@ -1069,19 +1115,30 @@ class Assistant:
         turn.held = ""                           # what is written after this may be a bare DONE
         tid = uuid.uuid4().hex[:6]
         brief = ", ".join(f"{k}={str(v)[:40]}" for k, v in args.items())
-        self.emit("task", {"id": tid, "name": name, "status": "running", "detail": brief})
+        hi, female = self.hinglish or fast._hinglish(self.cfg), voice.is_female(self.cfg.get("voice", ""))
+        now = tell.doing(name, args, hi, female)
+        self.emit("task", {"id": tid, "name": name, "status": "running", "detail": brief, "say": now})
         self.state("PROCESSING")
         t0 = time.time()
         if self.dock and (name in ON_SCREEN or not self.dock.in_sight()):
             self.dock.shrink()                   # out of the way, still in sight
         history.step(turn.id, f"{name}({brief})")
-        out = tools.execute(name, args)
+        if name in ("press_keys", "type_text", "click", "drag", "scroll") and time.time() - turn.unopened < .15:
+            out = "Not done: what should have been opened first did not open."      # it would land in some other window
+        else:
+            if name not in fast.READ_ONLY and self.cfg.get("voice_enabled", True):
+                voice.prepare(self._report(turn, more=[(name, args, "ok")]), self.cfg.get("voice", "en-IN-PrabhatNeural"), True if hi else False)
+            out = tools.execute(name, args)
+        if fast.failed(out) and (name in ("open_app", "open_url", "open_path") or out.startswith("Not done: what should")):
+            turn.unopened = time.time()          # the next steps of the same answer come at once
         history.step(turn.id, f"{name}({brief})", "failed" if fast.failed(out) else "done")
         turn.tools.append((name, args, out))
         ok = not fast.failed(out)
         if turn.cancelled.is_set():
             raise Cancelled
-        self.emit("task", {"id": tid, "name": name, "status": "done" if ok else "warn",
+        end = tell.did(name, args, out, hi) or now if ok else tell.not_done(name, args, out, hi, female)
+        self.emit("task", {"id": tid, "name": name, "status": "done" if ok and not re.search("Nothing visible changed|cannot be seen in the box", out) else "warn",
+                           "say": end[:1].upper() + end[1:],
                            "detail": out[:160], "ms": int((time.time() - t0) * 1000)})
         self.state("THINKING")
         return out
@@ -1139,8 +1196,8 @@ class Api:
         again = self._started
         if not self._started:
             self._started = True
-            for job in (lambda: winutil.IS_WIN and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up,
-                        lambda: winutil.IS_WIN and winutil.hotkey(
+            for job in (lambda: winutil.CONTROL and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up,
+                        lambda: winutil.CONTROL and winutil.hotkey(
                             self._hotkey, lambda n: self.push({"type": "hotkey_name", "name": n}))):
                 threading.Thread(target=job, daemon=True).start()
         if not a.listener.ok:
@@ -1151,13 +1208,21 @@ class Api:
 
     def _start_dock(self):
         a, cfg = self._assistant, config.load()
-        d = dock.Dock(APP_NAME, lambda mini: self.push({"type": "dock", "mini": mini}), self._pill,
+        d = (dock.MacDock if winutil.IS_MAC else dock.Dock)(APP_NAME, lambda mini: self.push({"type": "dock", "mini": mini}), self._pill,
                       lambda spot: config.save({"dock": spot}), cfg["dock"])
+        d.window = self._window.native
         a.dock = d
         tools.ctx.pointer = pointer
-        tools.ctx.eyes = eyes.Eyes(lambda: a.busy or a._talking(), lambda: d.pill.box() if d.mini else None)
+        tools.ctx.eyes = eyes.Eyes(lambda: a.busy or a._talking(), lambda: d.pill.whole() if d.mini else None)
         a.pill_prefs()
-        self._watch_page()
+        if winutil.IS_MAC:
+            self._may_listen.set()
+            missing = mac.ask_permissions()
+            if missing:
+                self.push({"type": "notice", "title": "PERMISSION", "message":
+                           f"Mac ki Settings > Privacy & Security mein ROBOO ko on karo: {', '.join(missing)}. Phir ROBOO dobara kholo."})
+        else:
+            self._watch_page()
         d.watch()
 
     def _pill(self, what: str) -> None:
@@ -1195,8 +1260,11 @@ class Api:
             print(f"[UI] cannot watch the page: {e}", flush=True)
 
     def _hotkey(self):
-        import winsound
-        winsound.MessageBeep()                   # ROBOO may be behind other windows
+        if winutil.IS_MAC:
+            mac.beep()
+        else:
+            import winsound
+            winsound.MessageBeep()               # ROBOO may be behind other windows
         self.push({"type": "hotkey"})            # the page handles it like a mic tap
 
     def _check_update(self):
@@ -1228,7 +1296,7 @@ class Api:
                 print("[Voice] the page did not say that it finished speaking: listening again", flush=True)
                 self._assistant.speech_over()
             if muted and not was:
-                self.push({"type": "notice", "title": "MICROPHONE", "message": "Mic Windows mein mute hai, isliye sun nahi sakta. Unmute karo."})
+                self.push({"type": "notice", "title": "MICROPHONE", "message": f"Mic {'Mac ki Settings' if winutil.IS_MAC else 'Windows'} mein mute hai, isliye sun nahi sakta. Unmute karo."})
             elif was and not muted:
                 self.push({"type": "notice", "title": "MICROPHONE", "message": "Mic chalu hai, bolo."})
             time.sleep(3)
@@ -1238,7 +1306,7 @@ class Api:
         key = cfg.get("api_key", "")
         return {
             "configured": config.is_configured(cfg),
-            "config": {**cfg, "api_key": "", "has_key": bool(key),
+            "config": {**cfg, **{k: "" for k in config.SECRET}, "has_key": bool(key), "has_eleven": bool(cfg.get("eleven_key")),
                        "key_hint": (key[:6] + "..." + key[-4:]) if len(key) > 12 else ""},
             "presets": {k: {"label": v["label"], "base": v["base"], "model": v["model"]}
                         for k, v in providers.PRESETS.items()},
@@ -1278,6 +1346,53 @@ class Api:
         config.save(cand)
         self._assistant.reset()
         return {"ok": True, "state": self.get_state()}
+
+    # -- ElevenLabs voices ------------------------------------------------------
+    def _eleven(self, job):
+        """Runs job(key, settings). The key itself never goes back to the page."""
+        cfg = config.load()
+        try:
+            return {"ok": True, **(job(cfg.get("eleven_key", ""), cfg) or {})}
+        except Exception as e:
+            return {"ok": False, "error": str(e) if isinstance(e, eleven.Problem) else f"{type(e).__name__}"}
+
+    def _eleven_save(self, **values):
+        config.save(values)
+        self._assistant.cfg = config.load()
+        eleven.use(self._assistant.cfg)
+
+    def eleven_connect(self, key):
+        def job(saved, cfg):
+            k = str(key or "").strip() or saved
+            if not k:
+                raise eleven.Problem("Pehle ElevenLabs ki API key daalo.")
+            slots, voices = eleven.connect(k, cfg["eleven_voices"] if k == saved else {})
+            self._eleven_save(eleven_key=k, eleven_voices=slots)
+            return {"slots": slots, "voices": voices}
+        return self._eleven(job)
+
+    def eleven_voices(self):
+        return self._eleven(lambda key, cfg: {"slots": cfg["eleven_voices"], "voices": eleven.account(key) if key else []})
+
+    def eleven_pick(self, slot, voice_id, name):
+        """Use this voice for a slot, once it has really spoken. Answers with a sample."""
+        def job(key, cfg):
+            if slot not in eleven.SLOTS:
+                raise eleven.Problem("Unknown slot.")
+            vid = str(voice_id).strip()
+            sound = eleven.sample(key, vid, slot.startswith("hi"))
+            self._eleven_save(eleven_voices={**cfg["eleven_voices"], slot: {"id": vid, "name": str(name or vid)[:60]}})
+            return {"audio": sound, "slots": config.load()["eleven_voices"]}
+        return self._eleven(job)
+
+    def eleven_sample(self, slot):
+        return self._eleven(lambda key, cfg: {"audio": eleven.sample(key, cfg["eleven_voices"].get(slot, {}).get("id", ""), slot.startswith("hi"))})
+
+    def eleven_add(self, name, filename, sound):
+        return self._eleven(lambda key, cfg: {"voice": eleven.add_own(key, str(name), str(filename), base64.b64decode(sound))})
+
+    def eleven_off(self):
+        return self._eleven(lambda key, cfg: self._eleven_save(eleven_key="", eleven_voices={}))
 
     def save_prefs(self, values):
         allowed = {k: values[k] for k in ("theme", "voice", "language", "voice_enabled",
@@ -1365,6 +1480,8 @@ class Api:
 def _fill_work_area() -> None:
     """Frameless windows ignore `maximized`, so size the window to the screen's
     work area (everything except the taskbar) directly."""
+    if winutil.IS_MAC:
+        return mac.fill_screen(webview.windows[0].native)
     if os.name != "nt":
         return
     try:
@@ -1376,7 +1493,7 @@ def _fill_work_area() -> None:
         u.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)   # SPI_GETWORKAREA
         u.SetWindowPos(hwnd, 0, area.left, area.top, area.right - area.left,
                        area.bottom - area.top, 0x0004 | 0x0040)      # NOZORDER | SHOWWINDOW
-        winutil.set_icon(hwnd, RES_DIR / "assets" / "roboo.ico")
+        winutil.set_icon(hwnd, RES_DIR / "assets" / "icon.ico")
     except Exception as e:
         print(f"[UI] could not fit window: {e}")
 
@@ -1385,6 +1502,8 @@ def main():
     if os.name == "nt":
         import ctypes                            # own taskbar button, not grouped under Python
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("rajvardhan4.ROBOO")
+    if winutil.IS_MAC:
+        mac.let_page_listen()
     api = Api()
     # Opens maximised: the HUD is designed to own the screen, and it sidesteps
     # display-scaling maths. The restore size below is used when un-maximised.
@@ -1404,6 +1523,8 @@ WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 
 def _message(text: str, error: bool = True) -> None:
+    if winutil.IS_MAC:
+        return mac.message(text)
     try:
         import ctypes
         ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x10 if error else 0x40)
@@ -1453,6 +1574,7 @@ if __name__ == "__main__":
         except OSError:
             pass
         _message("ROBOO could not start.\n\n"
-                 "Try: right-click the downloaded zip -> Properties -> tick 'Unblock' -> OK, "
-                 f"then extract it again.\n\nDetails were saved to:\n{log}")
+                 + ("" if winutil.IS_MAC else "Try: right-click the downloaded zip -> Properties -> tick 'Unblock' -> OK, "
+                                              "then extract it again.\n\n")
+                 + f"Details were saved to:\n{log}")
         sys.exit(1)

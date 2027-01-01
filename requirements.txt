@@ -1,4 +1,4 @@
-# ROBOO - Python dependencies (Windows 10/11, Python 3.12+)
+# ROBOO - Python dependencies (Windows 10/11 or macOS 14+, Python 3.12+)
 # Exact versions, as tested: a new release of one of them cannot break ROBOO or
 # slip in unseen. To update, change a number, run the tests, then commit.
 
@@ -19,7 +19,7 @@ edge-tts==7.4.3             # text -> speech (Microsoft neural voices, no key).
 
 # Skills
 psutil==7.2.2
-PyAutoGUI==0.9.54
+PyAutoGUI==0.9.54; sys_platform == "win32"
 pyperclip==1.11.0
 ddgs==9.16.0                # web search
 yt-dlp==2026.8.19           # find YouTube videos (update this one if YouTube breaks)
@@ -27,3 +27,10 @@ mss==10.2.0                 # screenshots
 pillow==13.0.0
 pycaw==20251023; sys_platform == "win32"
 comtypes==1.4.16; sys_platform == "win32"
+
+# macOS: windows, Accessibility, mouse and keyboard (core/mac.py)
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-WebKit==13.1; sys_platform == "darwin"
+pyobjc-framework-ApplicationServices==13.1; sys_platform == "darwin"
+certifi; sys_platform == "darwin"
