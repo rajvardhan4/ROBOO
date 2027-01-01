@@ -18,6 +18,7 @@ import queue
 import re
 import sys
 import threading
+from concurrent.futures import Future
 import time
 import urllib.parse
 from typing import Callable
@@ -164,6 +165,8 @@ class _Speaker:
         self.lines: list[_Line] = []
         self.used = 0.0
         self.cache: dict[tuple[str, str], bytes] = {}
+        self.coming: dict = {}                   # being made right now: asked for twice, made once
+        self.guard = threading.Lock()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="speaker").start()
 
     async def _say(self, text: str, name: str, limit: float) -> bytes:
@@ -192,15 +195,29 @@ class _Speaker:
                 x.cancel()
 
     def say(self, text: str, name: str, limit: float = 6.0) -> bytes:
+        return self.start(text, name, limit).result(limit + 5)
+
+    def start(self, text: str, name: str, limit: float = 6.0) -> Future:
+        """Begin to make the sound, or find it made already."""
         key = (name, text)
-        if key not in self.cache:
-            data = asyncio.run_coroutine_threadsafe(self._say(text, name, limit), self.loop).result(limit + 5)
-            if len(text) > 60:
-                return data
-            if len(self.cache) > 300:
-                self.cache.clear()
-            self.cache[key] = data
-        return self.cache[key]
+        with self.guard:
+            if key in self.cache or key in self.coming:
+                if key not in self.cache:
+                    return self.coming[key]
+                f = Future()
+                f.set_result(self.cache[key])
+                return f
+            f = self.coming[key] = asyncio.run_coroutine_threadsafe(self._say(text, name, limit), self.loop)
+
+        def ready(f):
+            with self.guard:
+                self.coming.pop(key, None)
+                if not f.cancelled() and not f.exception() and len(text) <= 120:
+                    if len(self.cache) > 300:
+                        self.cache.clear()
+                    self.cache[key] = f.result()
+        f.add_done_callback(ready)
+        return f
 
 
 _speaker: _Speaker | None = None
@@ -242,6 +259,13 @@ def synthesize(text: str, voice: str, hinglish: bool = False) -> str | None:
     except Exception as e:
         print(f"[TTS] {type(e).__name__} {str(e)[:80]}", flush=True)
         return None
+
+
+def prepare(text: str, voice: str, hinglish: bool = False) -> None:
+    """This will probably be said in a moment: begin with its sound now. Only with the free voices."""
+    if text and not eleven.ready():
+        text = clean_for_speech(text)
+        _get_speaker().start(text, _neural(text, voice, hinglish))
 
 
 def warm_voice(voice: str, common: bool = False, hinglish: bool = False) -> None:

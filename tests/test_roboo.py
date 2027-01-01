@@ -895,6 +895,34 @@ class Turns(unittest.TestCase):
         for text, want in (("Haan, khol diya.", 1), ("Message bhej diya hai.", 1), ("I opened it.", 1), ("Kya likhun?", 0), ("Nahi khol paya.", 0), ("Khol raha hoon.", 0)):
             self.assertEqual(tell.claims(text), bool(want), text)
 
+    def test_nothing_is_typed_when_the_app_did_not_open(self):
+        ran = []
+        with mock.patch.object(tools, "execute", lambda n, a: ran.append(n) or ("App not found: it is not installed on this computer." if n == "open_app" else "ok")):
+            t = self.main.Turn("x")
+            for n, a in (("open_app", {"name": "photoshop"}), ("press_keys", {"keys": "ctrl+n"}), ("type_text", {"text": "a"})):
+                out = self.a._run_tool(t, n, a)
+            self.assertEqual((ran, fast.failed(out)), (["open_app"], True))
+            time.sleep(.2)                                 # another way, chosen by the AI a moment later
+            self.a._run_tool(t, "press_keys", {"keys": "win"})
+        self.assertEqual(ran, ["open_app", "press_keys"])
+
+    def test_the_sentence_is_voiced_while_the_work_goes_on(self):
+        from core import voice
+        sp, made = voice._Speaker(), []
+        async def say(text, name, limit):
+            made.append(text)
+            await __import__("asyncio").sleep(.3)
+            return b"sound"
+        sp._say = say
+        with mock.patch.object(voice, "_get_speaker", lambda: sp):
+            voice.prepare("Sir, maine Chrome khol diya.", "en-IN-NeerjaNeural", True)
+            time.sleep(.2)
+            t = time.time()
+            self.assertTrue(voice.synthesize("Sir, maine Chrome khol diya.", "en-IN-NeerjaNeural", True))
+            self.assertLess(time.time() - t, .25)
+            voice.synthesize("Sir, maine Chrome khol diya.", "en-IN-NeerjaNeural", True)
+        self.assertEqual(len(made), 1)
+
     def test_it_waits_for_the_window_before_it_says_so(self):
         seen = []
         with mock.patch.object(tools, "execute", lambda n, a: "Opened x."), self._ai("TOOL", "DONE"), \

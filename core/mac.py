@@ -18,6 +18,7 @@ from pathlib import Path
 import AppKit
 import ApplicationServices as AX
 import objc
+import psutil
 import Quartz
 from PyObjCTools import AppHelper
 
@@ -42,7 +43,7 @@ def running(name: str) -> list:
     """The open programs of that name (not background helpers)."""
     return [a for a in AppKit.NSWorkspace.sharedWorkspace().runningApplications()
             if a.activationPolicy() == 0 and _app_name(a).replace(" ", "").startswith(name.replace(" ", ""))
-            and a.processIdentifier() != os.getpid()]
+            and a.processIdentifier() != os.getpid() and psutil.pid_exists(a.processIdentifier())]    # the list can lag behind
 
 
 def quit_app(app) -> None:

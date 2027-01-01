@@ -22,6 +22,7 @@ On Windows you can also double-click `run.bat`. On first launch the setup screen
 | API key | Paste any key. The provider is detected from the key's prefix |
 | Provider / Model | Press **SCAN** to list the models your key can use |
 | Voice / Language | Voice for replies, and the language your speech is recognised in |
+| ElevenLabs (optional) | Your own ElevenLabs API key gives ROBOO four human voices: a Hindi man and woman, an English man and woman. Each can be swapped for any voice of your account, a voice ID, or a recording of your own voice (paid ElevenLabs plans only). Without a key the free voices speak |
 
 Change any of these later from **⚙ SETTINGS**, which also has 6 colour themes, "always listening",
 and "speak replies".
@@ -60,13 +61,13 @@ macOS 14 or newer, Apple Silicon or Intel. Download it from the [releases](https
 - **Talk over it** and it stops at once and listens
 - Fast with every AI: clear commands, also several at once ("youtube kholo aur arijit ke gaane chalao"), run without
   the AI, other jobs need one request; with Gemini it asks the model that answers fastest at the moment
-- Small jobs are done without a word; ask "ho gaya kya?" when you want to hear it
+- When a job is finished it says in one sentence what was really done, or what did not work; ask "ho gaya kya?" to hear it again
 - Settings → **Always listening** keeps the mic open; say its name to begin ("Nova, chrome kholo"),
   then go on without it
 
 ## The small window
 While ROBOO works it shrinks to a glass sphere with living plasma in it and voice bars beneath, which stays above every
-other window and never takes the keyboard. No words are shown: it says "ho gaya" when it is finished (with the voice
+other window and never takes the keyboard. A card beside it lists every step while it works, each with a tick or a cross. When it is finished it says what it did (with the voice
 switched off, answers are written under the bars). Red glass means the microphone is muted in Windows. Move it with the
 mouse or say "top left mein jao", "center mein aao", "bade ho jao", "chhote ho jao". It steps aside by itself when it has to
 click something underneath.
@@ -120,7 +121,7 @@ This makes tricks much harder, not impossible, and ROBOO can mishear you: keep a
 |---|---|
 | Your voice while the mic is listening (always, with *Always listening* on) | Google speech recognition |
 | Your messages, tool results, files, the names of open apps and the title of the window in front (not private windows), and names or pictures of what is on screen when you ask about it or have it click | the AI provider you chose |
-| The text of spoken replies | Microsoft (edge-tts voices) |
+| The text of spoken replies | Microsoft (edge-tts voices), or ElevenLabs when you gave its key |
 | Searches, city names | DuckDuckGo, YouTube, wttr.in |
 
 The chat, memory and reminders are plain files in `data/`. **RESET** deletes the chat.
@@ -141,6 +142,8 @@ core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
 core/fast.py         everyday commands without AI;  core/hindi.py  Hindi command words, wake name
 core/winutil.py      windows, focus, folders;  core/reminders.py, core/history.py
+core/eleven.py       optional ElevenLabs voices
+core/tell.py         says what was really done, from the tools' own answers
 core/mac.py          all of that for macOS: windows, Accessibility, mouse, keyboard, Keychain
 tests/               python -m unittest discover tests;  mac_live.py tries a real Mac (GitHub's, see .github/workflows)
 web/index.html       HUD layout

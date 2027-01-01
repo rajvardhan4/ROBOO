@@ -29,7 +29,7 @@ COLOURS = {"LISTENING": (52, 235, 190), "RECOGNISING": (255, 190, 60), "THINKING
 CALM, MUTED = (60, 130, 255), (255, 70, 80)      # red glass: the microphone is off in Windows
 BUSY = ("THINKING", "PROCESSING", "RECOGNISING")
 BARS = 25
-ROWS, ROW, CARD = 4, 21, 236                     # the card: steps shown, height of one, longest text (CSS pixels)
+ROWS, ROW, CARD = 4, 21, 320                     # the card: steps shown, height of one, longest text (CSS pixels)
 
 
 def _mix(a, b, t):

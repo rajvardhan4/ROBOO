@@ -2,7 +2,7 @@ name: Mac
 # Builds ROBOO for Apple Silicon and Intel Macs and tries it out there: real programs, real clicks.
 on:
   push:
-    branches: [mac]
+    branches: [mac, main]
   workflow_dispatch:
 permissions:
   contents: read

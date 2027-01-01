@@ -270,6 +270,7 @@ class Turn:
         self.begun = False                     # something was said or done: too late to take it back
         self.merged = False                    # the user went on talking: it is part of the next turn
         self.cut = False                       # the user talked over the answer
+        self.unopened = 0.0                    # when something failed to open
         self.fresh = False                     # first words of a new conversation
         self.held: str | None = ""             # start of a reply: it may turn out to be SKIP or DONE
 
@@ -628,10 +629,10 @@ class Assistant:
         turn.quiet = not say
         return say or "DONE"                     # what was done is then told by _report()
 
-    def _report(self, turn: Turn, unseen: bool = False, call: bool = True) -> str:
+    def _report(self, turn: Turn, unseen: bool = False, call: bool = True, more: list = ()) -> str:
         """What this turn really did, in one sentence: "Sir, maine Chrome khol diya."."""
         hi = self.hinglish or fast._hinglish(self.cfg)
-        return tell.report(turn.tools, hi, voice.is_female(self.cfg.get("voice", "")),
+        return tell.report([*turn.tools, *more], hi, voice.is_female(self.cfg.get("voice", "")),
                            (self.cfg.get("call_me") or "").strip() if call else "", unseen) or ("Ho gaya." if hi else "Done.")
 
     def _tongue(self, text: str) -> dict:
@@ -1122,7 +1123,14 @@ class Assistant:
         if self.dock and (name in ON_SCREEN or not self.dock.in_sight()):
             self.dock.shrink()                   # out of the way, still in sight
         history.step(turn.id, f"{name}({brief})")
-        out = tools.execute(name, args)
+        if name in ("press_keys", "type_text", "click", "drag", "scroll") and time.time() - turn.unopened < .15:
+            out = "Not done: what should have been opened first did not open."      # it would land in some other window
+        else:
+            if name not in fast.READ_ONLY and self.cfg.get("voice_enabled", True):
+                voice.prepare(self._report(turn, more=[(name, args, "ok")]), self.cfg.get("voice", "en-IN-PrabhatNeural"), True if hi else False)
+            out = tools.execute(name, args)
+        if fast.failed(out) and (name in ("open_app", "open_url", "open_path") or out.startswith("Not done: what should")):
+            turn.unopened = time.time()          # the next steps of the same answer come at once
         history.step(turn.id, f"{name}({brief})", "failed" if fast.failed(out) else "done")
         turn.tools.append((name, args, out))
         ok = not fast.failed(out)
