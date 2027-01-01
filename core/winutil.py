@@ -1,8 +1,9 @@
-"""Windows helpers: which window the user is working in, and bringing one forward."""
+"""Which window the user is working in, and bringing one forward. On a Mac core/mac.py does the work."""
 from __future__ import annotations
 
 import ctypes
 import os
+import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -10,6 +11,9 @@ from pathlib import Path
 import psutil
 
 IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+CONTROL = IS_WIN or IS_MAC                       # ROBOO can work the screen here
+BIN = "Trash" if IS_MAC else "Recycle Bin"
 _u = ctypes.windll.user32 if IS_WIN else None
 if IS_WIN:
     _u.GetForegroundWindow.restype = wintypes.HWND
@@ -70,7 +74,7 @@ def _windows():
 
 
 def has_window(pid: int) -> bool:
-    return IS_WIN and any(_pid(h) == pid for h in _windows())
+    return CONTROL and any(_pid(h) == pid for h in _windows())
 
 
 def own_window():
@@ -83,7 +87,7 @@ def target():
     h = foreground()
     if h and not is_ours(h):
         return h
-    return next((w for w in windows() if not _u.IsIconic(w)), None)
+    return next((w for w in windows() if IS_MAC or not _u.IsIconic(w)), None)
 
 
 def focus(hwnd) -> bool:
@@ -193,7 +197,7 @@ def user_folder(name: str) -> Path:
                 return Path(os.path.expandvars(winreg.QueryValueEx(k, _SHELL[name])[0]))
         except OSError:
             pass
-    return Path.home() / name.capitalize()
+    return Path.home() / ("Movies" if IS_MAC and name == "videos" else name.capitalize())
 
 
 def mic_muted() -> bool:
@@ -246,3 +250,11 @@ def hotkey(callback, ready) -> None:
     while _u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
         if msg.message == 0x0312:            # WM_HOTKEY
             callback()
+
+
+if IS_MAC:
+    from core import mac
+    # The functions above find these under the same names.
+    from core.mac import (_pid, _windows, box, default_browser, focus, foreground, is_at, mic_muted,  # noqa: F401
+                          own_hidden, process, reveal, show, single_instance, title)
+    from core.mac import global_hotkey as hotkey  # noqa: F401

@@ -38,7 +38,7 @@ def _mix(a, b, t):
 # ── drawing ──────────────────────────────────────────────────────────────────
 @lru_cache(64)
 def _font(size: int, bold: bool):
-    for n in ("segoeuib.ttf" if bold else "segoeui.ttf", "arial.ttf"):
+    for n in ("segoeuib.ttf" if bold else "segoeui.ttf", "SFNS.ttf", "Helvetica.ttc", "arial.ttf"):
         try:
             return ImageFont.truetype(n, size)
         except OSError:
@@ -145,6 +145,7 @@ class Pill:
         self.state, self.line, self.words, self.muted = "IDLE", "", False, False
         self.level, self.open, self.auto = 0.0, False, False
         self.hwnd, self.scale, self.visible = None, 1.0, False
+        self.dense = 1.0                         # a Mac counts in points: pixels drawn for each of them
         self._xy = (0, 0)
         self._bars = [0.0] * BARS
         self._smooth, self._speed, self._colour, self._drawn = 0.0, 1.0, CALM, 0.0
@@ -192,14 +193,15 @@ class Pill:
 
     def render(self, now: float | None = None) -> Image.Image:
         now = now or time.time()
-        k, px = self.scale, lambda v: round(v * self.scale)
+        k = self.scale * self.dense
+        px = lambda v: round(v * k)
         state = self.state if self.state in COLOURS else "IDLE"
         asleep = state == "IDLE" and not self.open
         want = CALM if state == "LISTENING" and self.auto and not self.open else COLOURS.get(state, CALM)
         want = MUTED if self.muted and state in ("IDLE", "LISTENING") else want
         self._colour = tuple(a + (b - a) * .16 for a, b in zip(self._colour, want))
         col = tuple(round(c) for c in self._colour)
-        e, (w, h) = px(EDGE), self.size
+        e, w, h = px(EDGE), px(SIZE[0]), px(SIZE[1] + WORDS * self.words)
         img = Image.new("RGBA", (w + 2 * e, h + 2 * e), (*col, 0))
         put = lambda im, x, y: img.alpha_composite(im, (e + px(x), e + px(y)))
 
@@ -302,10 +304,11 @@ class Pill:
         return layer.u.DefWindowProcW(hwnd, msg, wp, lp)
 
     def _run(self) -> None:
-        self._u = layer.u
-        self.hwnd = layer.create("ROBOO-pill", "ROBOO small window", self._wndproc)
-        self.scale = (layer.u.GetDpiForWindow(self.hwnd) or 96) / 96 * UNIT
-        self._ready.set()
+        if winutil.IS_WIN:
+            self._u = layer.u
+            self.hwnd = layer.create("ROBOO-pill", "ROBOO small window", self._wndproc)
+            self.scale = (layer.u.GetDpiForWindow(self.hwnd) or 96) / 96 * UNIT
+            self._ready.set()
         last = 0.0
         while True:
             quiet = self.state in ("IDLE", "LISTENING") and self.level < .02 and not self._grab
@@ -317,4 +320,54 @@ class Pill:
                 except Exception as e:                           # one bad frame must not end the window
                     print(f"[pill] {type(e).__name__}: {e}", flush=True)
                     time.sleep(1)
-            layer.pump(max(.001, wait - (time.time() - last)) if self.visible else .1)
+            self._rest(max(.001, wait - (time.time() - last)) if self.visible else .1)
+
+    def _rest(self, wait: float) -> None:
+        layer.pump(wait)
+
+
+class MacPill(Pill):
+    """The same drawing in a window of macOS, which hands its mouse events to _mouse()."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        from core import mac
+        self._mac, self._panel = mac, mac.Panel(self)
+        self.scale, self.dense = UNIT, self._panel.dense
+        threading.Thread(target=self._run, daemon=True, name="pill").start()
+
+    def place(self, x: int, y: int) -> None:
+        e = round(EDGE * self.scale)
+        self._xy = (x - e, y - e)
+
+    def show(self, on: bool) -> None:
+        self.visible = on
+        if on:
+            self._paint()
+        self._panel.show(on)
+
+    def on_top(self) -> None:
+        pass                                     # its level keeps it there
+
+    def _paint(self) -> None:
+        self._panel.paint(self.render(), self._xy)
+
+    def _rest(self, wait: float) -> None:
+        time.sleep(wait)
+
+    def _mouse(self, what: str) -> None:
+        x, y = self._mac.position()
+        here = next((n for n, (l, t, r, b) in reversed(self.buttons().items())
+                     if l <= (x - self._xy[0]) / self.scale - EDGE <= r and t <= (y - self._xy[1]) / self.scale - EDGE <= b), "")
+        if what == "down":
+            self._grab = (x, y, *self._xy, here)
+        elif self._grab:
+            x0, y0, wx, wy, name = self._grab
+            if (wx, wy) != self._xy or abs(x - x0) + abs(y - y0) > 5:
+                self._xy = (wx + x - x0, wy + y - y0)
+            if what == "up":
+                self._grab = None
+                if (wx, wy) != self._xy:
+                    threading.Thread(target=self.moved, args=self.box()[:2], daemon=True).start()
+                elif name and name == here:
+                    threading.Thread(target=self.on, args=(name,), daemon=True).start()

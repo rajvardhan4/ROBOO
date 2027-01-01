@@ -16,6 +16,7 @@ import http.client
 import json
 import queue
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -363,7 +364,7 @@ class Listener:
     def _candidates(self):
         import sounddevice as sd
         devs, apis = sd.query_devices(), sd.query_hostapis()
-        order = {"Windows WASAPI": 0, "MME": 1, "Windows DirectSound": 2}
+        order = {"Windows WASAPI": 0, "MME": 1, "Windows DirectSound": 2, "Core Audio": 0}
         default = sd.default.device[0] if sd.default.device else None
         cands = [default] if default is not None and default >= 0 else []
         rest = [i for i, d in enumerate(devs) if d["max_input_channels"] > 0
@@ -545,6 +546,14 @@ class Listener:
 
     def _again(self, audio: bytes) -> list[str]:
         """The live connection broke: send the whole recording once more."""
+        if sys.platform == "darwin":             # the packed FLAC program does not run on every Mac
+            h, end = _Hearing(self.language, [audio]), time.time() + 12
+            h.finish()
+            while h.texts is None and not h.failed and time.time() < end:
+                time.sleep(.05)
+            if h.texts is None:
+                self.on_error("Could not reach the speech service. Check the internet, or type instead.")
+            return h.texts or []
         import speech_recognition as sr
         try:
             rec = sr.Recognizer()

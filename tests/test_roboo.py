@@ -19,6 +19,7 @@ config.DATA_DIR = ROOT / "data"
 
 from core import consent, dock, eyes, fast, hindi, history, providers, reminders, screen, tools, winutil  # noqa: E402
 
+GUI = "core.mac" if winutil.IS_MAC else "pyautogui"      # where clicks and keys go out
 CFG = {"nickname": "Nova", "language": "hi-IN"}
 KEY = "sk-test-1234567890abcdef"
 
@@ -219,7 +220,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(w, "focus", lambda h: True), \
                 mock.patch.object(w, "foreground", lambda: 1), \
                 mock.patch.object(tools.screen, "focused", lambda: self.box), \
-                mock.patch("pyautogui.hotkey") as hk, mock.patch.object(tools, "_paste") as paste:
+                mock.patch(f"{GUI}.hotkey") as hk, mock.patch.object(tools, "_paste") as paste:
             out = tools.execute(*call)
         return out, hk.called or paste.called
 
@@ -254,7 +255,7 @@ class Tools(unittest.TestCase):
                 mock.patch.object(tools.screen, "items", lambda h: items), \
                 mock.patch.object(tools, "_outcome", lambda *_: ""), \
                 mock.patch.object(tools, "_window_picture", lambda h: ("img", (100, 50), 2.0)), \
-                mock.patch.object(tools.ctx, "vision", vision), mock.patch("pyautogui.click") as c:
+                mock.patch.object(tools.ctx, "vision", vision), mock.patch(f"{GUI}.click") as c:
             out = tools.execute("click", {"target": target, **k})
         return out, c.call_args.args if c.called else None
 
@@ -329,11 +330,10 @@ class Dragging(unittest.TestCase):
               screen.Item("Bills", "item", (200, 100, 260, 120)), screen.Item("Recycle Bin", "item", (400, 100, 460, 120))]
 
     def _drag(self, what, to, ok=True):
-        import pyautogui
         with mock.patch.multiple(tools, _settle=lambda *a: None, _items=lambda h: self.THINGS, _seen=lambda *a: None), \
                 mock.patch.object(winutil, "target", lambda: 1), mock.patch.multiple(winutil, focus=lambda h: True, title=lambda h: "T", is_at=lambda *a: True), \
                 mock.patch.object(screen, "items", lambda h: self.THINGS), mock.patch.object(tools.ctx, "confirm", mock.Mock(return_value=ok)) as asked, \
-                mock.patch.multiple(pyautogui, moveTo=mock.DEFAULT, mouseDown=mock.DEFAULT, mouseUp=mock.DEFAULT) as m:
+                mock.patch.multiple(GUI, moveTo=mock.DEFAULT, mouseDown=mock.DEFAULT, mouseUp=mock.DEFAULT) as m:
             return tools.drag(what, to), m, asked
 
     def test_a_slider_is_taken_at_its_knob(self):

@@ -18,7 +18,6 @@ import difflib
 import io
 import json
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -34,7 +33,9 @@ import requests
 
 from core import config, consent, files, memory, reminders, screen, winutil
 
-IS_WIN = platform.system() == "Windows"
+IS_WIN, IS_MAC, CONTROL = winutil.IS_WIN, winutil.IS_MAC, winutil.CONTROL
+if IS_MAC:
+    from core import mac
 _NO_WIN = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WIN else {}
 HOME = Path.home()
 
@@ -98,8 +99,16 @@ def _n(desc: str) -> dict:
     return {"type": "number", "description": desc}
 
 
-def _key(k: str) -> None:
+def _gui():
+    """Mouse and keyboard: pyautogui, or its like for the Mac."""
+    if IS_MAC:
+        return mac
     import pyautogui
+    return pyautogui
+
+
+def _key(k: str) -> None:
+    pyautogui = _gui()
     pyautogui.press(k)
 
 
@@ -111,7 +120,7 @@ _launch: dict | None = None
 def _launched(process: str = "") -> None:
     """Call just before starting something. `process`: its process name, if known."""
     global _launch
-    if IS_WIN:
+    if CONTROL:
         _launch = {"at": time.time(), "front": winutil.foreground(),
                    "before": {h: winutil.title(h) for h in winutil.windows()},
                    "process": process.lower()}
@@ -119,6 +128,9 @@ def _launched(process: str = "") -> None:
 
 def _settle(limit: float = 8.0) -> str | None:
     """Wait for the launched app and focus it. Returns the problem, if any."""
+    if IS_MAC and not mac.trusted():
+        return ("Could not do it: macOS does not let ROBOO use the screen yet. The user has to switch ROBOO on in System "
+                "Settings > Privacy & Security > Accessibility, then open ROBOO again.")
     with _settling:                              # a second caller waits until the window is there
         return _bring(limit)
 
@@ -129,8 +141,8 @@ _settling = threading.Lock()
 def show_result() -> None:
     """At the end of a turn: what was opened or made must be in front, where the user sees it."""
     made, ctx.made = ctx.made, None
-    if made and IS_WIN and made.exists():
-        _launched("explorer")
+    if made and CONTROL and made.exists():
+        _launched("finder" if IS_MAC else "explorer")
         winutil.reveal(made)
     if _launch:
         _settle(5)
@@ -162,6 +174,9 @@ def _bring(limit: float) -> str | None:
 
 def warm_up() -> None:
     """Do the slow one-time work before the first request needs it."""
+    if IS_MAC:
+        _find_start_app("warm up")
+        return
     import pyautogui  # noqa: F401
     pyautogui.PAUSE = 0.03
     if IS_WIN:
@@ -191,6 +206,16 @@ _APP_ALIASES = {
     "word": "winword", "excel": "excel", "powerpoint": "powerpnt",
     "store": "ms-windows-store:", "mail": "outlookmail:", "calendar": "outlookcal:",
 }
+if IS_MAC:
+    _APP_ALIASES = {
+        "chrome": "chrome", "google chrome": "chrome", "edge": "msedge", "microsoft edge": "msedge", "firefox": "firefox",
+        "safari": "safari", "notepad": "textedit", "textedit": "textedit", "calculator": "calculator", "calc": "calculator",
+        "cmd": "terminal", "command prompt": "terminal", "powershell": "terminal", "terminal": "terminal",
+        "explorer": "finder", "file explorer": "finder", "files": "finder", "finder": "finder", "vs code": "code",
+        "vscode": "code", "visual studio code": "code", "task manager": "activity monitor", "settings": "system settings",
+        "system preferences": "system settings", "whatsapp": "whatsapp", "spotify": "spotify", "camera": "photo booth",
+        "word": "microsoft word", "excel": "microsoft excel", "powerpoint": "microsoft powerpoint", "store": "app store",
+        "mail": "mail", "calendar": "calendar"}
 _CONSOLES = {"cmd", "powershell", "wt"}
 _WEB_APPS = {
     "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com",
@@ -204,6 +229,10 @@ _WEB_APPS = {
 
 def _exe(name: str) -> str | None:
     """Full path of an installed program, from PATH or the registered App Paths."""
+    if IS_MAC:
+        _find_start_app("warm up")               # fills the list
+        want = mac.LONG.get(name, name)
+        return next((a["File"] for a in _start_apps if a["Name"].lower() == want), None)
     found = shutil.which(name)
     if found or not IS_WIN:
         return found
@@ -240,6 +269,8 @@ def installed(name: str) -> bool:
 
 def _find_start_app(name: str) -> dict | None:
     """Best match among the apps in the Start menu and the shortcuts on the desktop."""
+    if IS_MAC and not _start_apps:
+        _start_apps.extend(mac.app_files())
     if not _start_apps:
         r = subprocess.run(["powershell", "-NoProfile", "-Command",
                             "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
@@ -267,7 +298,7 @@ def _find_start_app(name: str) -> dict | None:
 def _open_window(n: str, target: str):
     """The window of an app that is already running, or None."""
     want = _PROCESS.get(n) or (target or n).rstrip(":").replace(" ", "")
-    if not IS_WIN or len(want) < 4:
+    if not CONTROL or len(want) < 4:
         return None
     return next((h for h in winutil.windows() if winutil.process(h).replace(" ", "") == want
                  or winutil.title(h).lower() == n), None)
@@ -295,7 +326,7 @@ def open_app(name: str, new_window: bool = False, write: str = "") -> str:
     return f"{out} The text is written in it."
 
 
-_EDITORS = {"notepad", "notepad++", "word", "microsoft word", "ms word", "wordpad", "vs code", "vscode", "visual studio code",
+_EDITORS = {"notepad", "textedit", "notepad++", "word", "microsoft word", "ms word", "wordpad", "vs code", "vscode", "visual studio code",
             "sublime text"}
 
 
@@ -313,8 +344,17 @@ def _open_app(name: str, new_window: bool = False) -> str:
         _launch = None                           # already in front: nothing to wait for
         return f"Opened {name}: it was already running and is now in front."
     _launched(_PROCESS.get(n) or (target or "").rstrip(":"))
+    if IS_MAC:
+        app = _find_start_app(mac.LONG.get(target, target or n))
+        if not app:
+            return f"App not found: '{name}' is not installed on this computer. If it is a website, use open_url."
+        _launched(mac.SHORT.get(app["Name"].lower(), app["Name"].lower()))
+        subprocess.Popen(["open", app["File"]])
+        if new_window and not _settle():
+            mac.hotkey("ctrl", "n")
+        return f"Opened {app['Name']}."
     if not IS_WIN:
-        subprocess.Popen(["xdg-open" if platform.system() == "Linux" else "open", "-a", target or n])
+        subprocess.Popen(["xdg-open", target or n])
         return f"Opened {name}."
     if target and target.endswith(":"):
         try:
@@ -339,6 +379,8 @@ def _open_app(name: str, new_window: bool = False) -> str:
 _PROCESS = {"calculator": "calculatorapp", "calc": "calculatorapp", "terminal": "windowsterminal",
             "camera": "windowscamera", "settings": "systemsettings", "mail": "olk",
             "calendar": "olk", "store": "winstore.app"}
+if IS_MAC:
+    _PROCESS = {}
 _SYSTEM = {"explorer", "csrss", "wininit", "winlogon", "services", "lsass", "svchost", "dwm",
            "smss", "system", "registry", "fontdrvhost", "sihost", "conhost", "roboo"}
 
@@ -347,11 +389,27 @@ _SYSTEM = {"explorer", "csrss", "wininit", "winlogon", "services", "lsass", "svc
       {"name": _s("App/process name, e.g. chrome, notepad, spotify")}, ["name"])
 def close_app(name: str) -> str:
     n = name.strip().lower().removesuffix(".exe")
-    if n in ("roboo", config.load().get("nickname", "").lower()):
+    if n and n in ("roboo", config.load().get("nickname", "").lower()):
         return ctx.quit()
     n = _PROCESS.get(n) or _APP_ALIASES.get(n, n).rstrip(":").replace(" ", "")
     if len(n) < 3:
         return f"App not found: '{name}' is too short to be sure which app is meant."
+
+    if IS_MAC:
+        apps = [a for a in mac.running(n) if mac._app_name(a) != "finder"]
+        if not apps:
+            return f"App not found: nothing called '{name}' is running."
+        names = ", ".join(sorted({str(a.localizedName()) for a in apps}))
+        if not ctx.confirm("CLOSE APPLICATION", f"Close {names}?"):
+            return "Not done, the user did not ask for this: nothing was closed."
+        for a in apps:
+            mac.quit_app(a)
+        end = time.time() + 4
+        while time.time() < end and any(psutil.pid_exists(a.processIdentifier()) for a in apps):
+            time.sleep(.1)
+        if any(psutil.pid_exists(a.processIdentifier()) for a in apps):
+            return f"Could not close {names} yet: it is still open, probably asking to save."
+        return f"Closed {names}."
 
     def stem(p) -> str:
         return (p.info.get("name") or "").lower().removesuffix(".exe").replace(" ", "")
@@ -380,6 +438,30 @@ _PRIVATE_FLAG = {"chrome": "--incognito", "msedge": "--inprivate",
                  "opera": "--private", "vivaldi": "--incognito"}
 
 
+_BROWSER_NAMES = ["default", "chrome", "edge", "firefox", "brave", "opera", "vivaldi"]
+if IS_MAC:
+    _BROWSERS["safari"] = "safari"
+    _BROWSER_NAMES.append("safari")
+
+
+def _start_browser(b: str, url: str, private: bool = False) -> None:
+    """Started directly, never through a shell: there an "&" in a link starts a second command."""
+    exe, flag = _exe(b), [_PRIVATE_FLAG[b]] if private and b in _PRIVATE_FLAG else []
+    if not IS_MAC:
+        subprocess.Popen([exe] + flag + ([url] if url else []))
+    elif flag:
+        subprocess.Popen(["open", "-na", exe, "--args", *flag] + ([url] if url else []))
+    elif private:                                # Safari has no switch for it, only a shortcut
+        subprocess.Popen(["open", exe])
+        if not _settle():
+            mac.hotkey("ctrl", "shift", "n")
+            time.sleep(.8)
+            if url:
+                _go(winutil.foreground(), url)
+    else:
+        subprocess.Popen(["open", "-a", exe] + ([url] if url else []))
+
+
 # Names of a site as they appear in its tab, where the address alone does not tell.
 _TAB_NAMES = {"mail.google.com": "gmail", "web.whatsapp.com": "whatsapp", "docs.google.com": "google docs",
               "sheets.google.com": "google sheets", "drive.google.com": "google drive",
@@ -406,7 +488,7 @@ def _site(url: str) -> str:
 
 def _go(hwnd, url: str) -> bool:
     """Load `url` in the tab this browser window is showing."""
-    import pyautogui
+    pyautogui = _gui()
     if not winutil.focus(hwnd):
         return False
     bare = lambda s: re.sub(r"^https?://(www\.)?|/$", "", s.strip())
@@ -428,7 +510,7 @@ def _go(hwnd, url: str) -> bool:
 def _reuse(url: str, browser: str, tab: str) -> str | None:
     """Go on in a tab that is already open. None: there is none, so open a new one."""
     global _launch
-    if not IS_WIN or tab == "new":
+    if not CONTROL or tab == "new" or (IS_MAC and not mac.trusted()):
         return None
     known = {browser} if browser else set(_BROWSERS.values())
     wins = [h for h in winutil.windows() if winutil.process(h) in known][:4]
@@ -462,7 +544,7 @@ def _reuse(url: str, browser: str, tab: str) -> str | None:
 
 def _in_use() -> str:
     """The browser the user is working in, or ""."""
-    p = winutil.process(winutil.target()) if IS_WIN else ""
+    p = winutil.process(winutil.target()) if CONTROL else ""
     return p if p in _BROWSERS.values() else ""
 
 
@@ -483,7 +565,7 @@ def pc_sound() -> bool:
 @tool("open_url", "Open a website. If that site is already open, its tab is used again instead of opening another. "
       "Set private=true for an incognito / InPrivate / private window (works with no URL too).",
       {"url": _s("URL or site; leave empty for a blank window"),
-       "browser": {"type": "string", "enum": ["default", "chrome", "edge", "firefox", "brave", "opera", "vivaldi"],
+       "browser": {"type": "string", "enum": _BROWSER_NAMES,
                    "description": "Only when the user names one (default = the one in use)"},
        "tab": {"type": "string", "enum": ["auto", "new", "same"],
                "description": "auto (default); new = the user asked for a new tab; same = load it in the current tab"},
@@ -501,7 +583,7 @@ def open_url(url: str = "", browser: str = "default", private: bool = False, tab
         if done:
             return done
     if private and not b:
-        b = "chrome"
+        b = "safari" if IS_MAC and not _exe("chrome") else "chrome"
     b = b or _in_use()
     _launched(b or winutil.default_browser())
     if not b:
@@ -510,10 +592,8 @@ def open_url(url: str = "", browser: str = "default", private: bool = False, tab
     exe = _exe(b)
     if not exe:
         return f"Browser not found: {b} is not installed."
-    # Started directly, never through cmd.exe: there an "&" in a link starts a
-    # second command.
-    subprocess.Popen([exe] + ([_PRIVATE_FLAG[b]] if private else []) + ([url] if url else []))
-    kind = {"msedge": "InPrivate", "firefox": "private"}.get(b, "incognito") if private else "new"
+    _start_browser(b, url, private)
+    kind = {"msedge": "InPrivate", "firefox": "private", "safari": "private"}.get(b, "incognito") if private else "new"
     return f"Opened {b} ({kind} window)" + (f" at {url}." if url else ".")
 
 
@@ -592,7 +672,7 @@ def play_youtube(query: str, browser: str = "") -> str:
         b = named or _in_use()
         _launched(b or winutil.default_browser())
         if b and _exe(b):
-            subprocess.Popen([_exe(b), link])
+            _start_browser(b, link)
         else:
             webbrowser.open(link)
     return f"Playing '{query}' on YouTube." if url else f"Opened YouTube search for '{query}'."
@@ -649,6 +729,15 @@ def _endpoint():
        "mute": {"type": "boolean", "description": "true to mute, false to unmute"}})
 def set_volume(level: float | None = None, mute: bool | None = None,
                change: float | None = None) -> str:
+    if IS_MAC:
+        now, _ = mac.volume()
+        if mute is None and change is None and level is None:
+            return f"Volume is {now}%."
+        if mute is not None:
+            mac.volume(mute=mute)
+            return "Muted." if mute else "Unmuted."
+        now, _ = mac.volume(max(0, min(100, now + float(change) if change is not None else float(level))))
+        return f"Volume set to {now}%."
     try:
         ep = _endpoint()
         if change is not None:
@@ -662,7 +751,7 @@ def set_volume(level: float | None = None, mute: bool | None = None,
             return f"Volume set to {int(level)}%."
         return f"Volume is {round(ep.GetMasterVolumeLevelScalar() * 100)}%."
     except Exception:
-        import pyautogui
+        pyautogui = _gui()
         if mute is not None:
             pyautogui.press("volumemute")
             return "Toggled mute."
@@ -689,6 +778,9 @@ def media_control(action: str) -> str:
       {"level": _n("Brightness 0-100")}, ["level"])
 def set_brightness(level: float) -> str:
     lv = int(max(0, min(100, level)))
+    if IS_MAC:
+        return f"Brightness set to {lv}%." if mac.brightness(lv) else \
+            "Could not change the brightness: this screen does not support it."
     r = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop';"
                     f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods)"
                     f".WmiSetBrightness(1,{lv})"], capture_output=True, **_NO_WIN)
@@ -702,13 +794,13 @@ def set_brightness(level: float) -> str:
       ["action"])
 def power(action: str) -> str:
     if action == "lock":
-        subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"], **_NO_WIN)
+        mac.power("lock") if IS_MAC else subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"], **_NO_WIN)
         return "Locked."
     if not ctx.confirm(f"{action.upper()} COMPUTER", f"Do you really want to {action} now?"):
         return "Not done, the user did not ask for this."
     cmds = {"shutdown": ["shutdown", "/s", "/t", "15"], "restart": ["shutdown", "/r", "/t", "15"],
             "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]}
-    subprocess.Popen(cmds[action], **_NO_WIN)
+    mac.power(action) if IS_MAC else subprocess.Popen(cmds[action], **_NO_WIN)
     if action == "sleep":
         return "Going to sleep."
     ctx.power_until = time.time() + 15
@@ -720,7 +812,7 @@ def cancel_power() -> bool:
     if time.time() > ctx.power_until:
         return False
     ctx.power_until = 0.0
-    subprocess.Popen(["shutdown", "/a"], **_NO_WIN)
+    mac.cancel_power() if IS_MAC else subprocess.Popen(["shutdown", "/a"], **_NO_WIN)
     return True
 
 
@@ -731,6 +823,9 @@ _COMMAND_APPS = {"cmd", "powershell", "pwsh", "powershell_ise", "windowsterminal
                  "openconsole", "wsl", "ubuntu", "bash", "mintty", "python", "code", "cursor",
                  "devenv", "regedit", "mmc", "taskmgr", "explorer", "searchhost", "searchapp",
                  "startmenuexperiencehost", "shellexperiencehost", ""}
+if IS_MAC:
+    _COMMAND_APPS |= {"terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "finder", "script editor",
+                      "automator", "shortcuts", "system settings"}
 # Harmless on their own. Everything else (enter, delete, alt+f4, win+r, ...) has to be asked for.
 _SAFE_KEYS = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end", "esc", "escape",
               "tab", "backspace", "f5", "f11", "ctrl+n", "ctrl+t", "ctrl+w", "ctrl+f", "ctrl+l",
@@ -745,7 +840,7 @@ def _aim(action: str, detail: str, needs_ok: bool) -> str | None:
     problem = _settle()
     if problem:
         return problem
-    if not IS_WIN:
+    if not CONTROL:
         return None if ctx.confirm(action, detail) else "Not done, the user did not ask for this: nothing was typed."
     hwnd = winutil.target()
     if not hwnd:
@@ -761,7 +856,7 @@ def _aim(action: str, detail: str, needs_ok: bool) -> str | None:
 
 
 def _paste(text: str) -> None:
-    import pyautogui
+    pyautogui = _gui()
     import pyperclip
     before = pyperclip.paste()
     pyperclip.copy(text)                      # clipboard paste handles every language
@@ -784,9 +879,12 @@ def type_text(text: str) -> str:
     problem = _aim("TYPE TEXT", text, False)
     if problem:
         return problem
-    if IS_WIN and screen.focused()[1]:
+    if CONTROL and screen.focused()[1]:
         return "Could not type: this is a password box. Only the user may fill it in."
-    _paste(text)
+    if IS_MAC and winutil.process(winutil.foreground()) == "calculator":
+        mac.write(text)                          # it takes keys, not pasted sums
+    else:
+        _paste(text)
     return "Typed."
 
 
@@ -794,9 +892,13 @@ def type_text(text: str) -> str:
       "Not for clicking things: use click.",
       {"keys": _s("Key or combination joined with +")}, ["keys"])
 def press_keys(keys: str) -> str:
-    import pyautogui
+    pyautogui = _gui()
     parts = [k.strip().lower() for k in keys.replace("++", "+plus").split("+") if k.strip()]
     parts = ["+" if k == "plus" else k for k in parts]
+    if IS_MAC:                                   # one way of writing them, so that the rules below fit
+        parts = [mac.NAMES.get(k, k) for k in parts]
+        if parts == ["ctrl", "backspace"] and winutil.process(winutil.target()) == "finder":
+            parts = ["delete"]
     bad = [k for k in parts if k not in pyautogui.KEYBOARD_KEYS]
     if bad or not parts:
         return f"Bad arguments for press_keys: unknown key {bad}"
@@ -804,7 +906,7 @@ def press_keys(keys: str) -> str:
     problem = _settle()
     if problem:
         return problem
-    searching = combo == "enter" and IS_WIN and winutil.target() == winutil.foreground() \
+    searching = combo == "enter" and CONTROL and winutil.target() == winutil.foreground() \
         and re.search(r"search|address|url|omnibox|find|khoj|खोज", screen.focused()[0], re.I)
     problem = _aim("PRESS KEYS", " + ".join(parts), combo not in _SAFE_KEYS and not searching)
     if problem:
@@ -913,7 +1015,7 @@ def _seen(hwnd, what: str) -> screen.Item | None:
        "kind": {"type": "string", "enum": ["single", "double", "right"], "description": "Default single"}},
       ["target"])
 def click(target: str, nth: float = 1, kind: str = "single") -> str:
-    import pyautogui
+    pyautogui = _gui()
     problem = _settle()
     if problem:
         return problem
@@ -969,7 +1071,7 @@ def _drop_at(to: str, start: screen.Item, hwnd) -> tuple[int, int, str] | None:
        "to": _s("Where to: the text on another thing, a percentage for a slider ('70%'), or a direction and "
                 "distance ('right 300')")}, ["what", "to"])
 def drag(what: str, to: str) -> str:
-    import pyautogui
+    pyautogui = _gui()
     problem = _settle()
     if problem:
         return problem
@@ -1028,7 +1130,7 @@ def drag(what: str, to: str) -> str:
       {"direction": {"type": "string", "enum": ["down", "up", "top", "bottom"]},
        "pages": _n("How many screens (default 1)")}, ["direction"])
 def scroll(direction: str, pages: float = 1) -> str:
-    import pyautogui
+    pyautogui = _gui()
     hwnd = winutil.target()
     if _settle() or not hwnd or not winutil.focus(hwnd):
         return "Could not find a window to scroll."
@@ -1151,7 +1253,7 @@ def _in_user_folders(f: Path) -> bool:
 
 _SECRET = re.compile(r"""(^|/)(\.env[^/]*|\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.docker|\.netrc|_netrc|
     \.npmrc|\.pypirc|\.git-credentials|\.claude[^/]*|id_(rsa|dsa|ecdsa|ed25519)[^/]*|credentials[^/]*|
-    login\ data|cookies|[^/]*\.(pem|key|pfx|p12|ppk|kdbx))(/|$)""", re.I | re.X)
+    login\ data|cookies|keychains|[^/]*\.(pem|key|pfx|p12|ppk|kdbx))(/|$)""", re.I | re.X)
 
 
 def _guard(f: Path) -> None:
@@ -1225,12 +1327,12 @@ def open_path(path: str) -> str:
             "RUN FILE", f"{f}\n\nOpening this can run a program."):
         return "Not done, the user did not ask for this: nothing was opened."
     _launched()
-    os.startfile(str(f)) if IS_WIN else subprocess.Popen(["xdg-open", str(f)])
+    os.startfile(str(f)) if IS_WIN else subprocess.Popen(["open" if IS_MAC else "xdg-open", str(f)])
     return f"Opened {f}."
 
 
 @tool("manage_files", "Move, copy, rename or delete files and folders, or make a new folder. "
-      "Delete puts them in the Recycle Bin, after one yes from the user. Never overwrites. 'undo' reverses "
+      "Delete puts them in the " + winutil.BIN + ", after one yes from the user. Never overwrites. 'undo' reverses "
       "the last move, rename or copy.",
       {"action": {"type": "string", "enum": ["move", "copy", "rename", "delete", "new_folder", "undo"]},
        "path": _s("The file or folder, e.g. downloads/report.pdf; downloads/*.pdf for all PDFs. "
@@ -1264,7 +1366,7 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
     for p in found:
         _guard(p)
         if files.protected(p):
-            return f"Could not do it: {p} belongs to Windows, a program, or is a main folder."
+            return f"Could not do it: {p} belongs to the system, a program, or is a main folder."
     listing = "\n".join(str(p) for p in found[:12]) + (f"\n... and {len(found) - 12} more" if len(found) > 12 else "")
     inside = all(_in_user_folders(p) for p in found)
 
@@ -1275,7 +1377,7 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
         left = files.recycle(found)
         if left:
             return f"Could not delete {left[0].name}: it is probably open in a program."
-        return f"Moved to the Recycle Bin: {', '.join(p.name for p in found[:5])}" + (
+        return f"Moved to the {winutil.BIN}: {', '.join(p.name for p in found[:5])}" + (
             f" and {len(found) - 5} more." if len(found) > 5 else ".")
 
     if not to.strip():
@@ -1327,12 +1429,12 @@ def manage_files(action: str, path: str = "", to: str = "") -> str:
 def send_whatsapp(contact: str, message: str) -> str:
     if not ctx.confirm("SEND WHATSAPP", f"To: {contact}\n\n{message}"):
         return "Not done, the user did not ask for this: nothing was sent."
-    import pyautogui
+    pyautogui = _gui()
     running = any((p.info["name"] or "").lower().startswith("whatsapp") for p in psutil.process_iter(["name"]))
-    os.startfile("whatsapp:")
+    subprocess.Popen(["open", "whatsapp://"]) if IS_MAC else os.startfile("whatsapp:")
 
     def in_front() -> bool:
-        return not IS_WIN or winutil.process(winutil.foreground()).startswith("whatsapp")
+        return not CONTROL or winutil.process(winutil.foreground()).startswith("whatsapp")
 
     end = time.time() + 8
     while not in_front() and time.time() < end:
@@ -1350,7 +1452,7 @@ def send_whatsapp(contact: str, message: str) -> str:
     if not in_front():
         return "WhatsApp lost focus - the message was not sent (failed)."
     # Its message box is called "Type a message to <name>": the last look before sending.
-    box_ = re.search(r"\bto (.+)", screen.focused()[0]) if IS_WIN else None
+    box_ = re.search(r"\bto (.+)", screen.focused()[0]) if CONTROL else None
     if box_ and contact.lower().split()[0] not in box_.group(1).lower():
         return f"Nothing was sent (failed): the chat that opened is {box_.group(1)}, not {contact}."
     _paste(message)

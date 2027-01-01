@@ -2,7 +2,7 @@
 ROBOO - a personal AI assistant with a holographic HUD.
 
 Python runs the brain (any AI provider + tools + voice); the interface is an
-HTML/Canvas page rendered by Edge WebView2 through pywebview. The two talk
+HTML/Canvas page rendered by Edge WebView2 (WebKit on a Mac) through pywebview. The two talk
 over pywebview's JS bridge: the page calls methods on `Api`, Python pushes
 events with `NX.on({...})`.
 """
@@ -43,6 +43,10 @@ def _unblock_bundle() -> None:
 
 _unblock_bundle()
 
+if sys.platform == "darwin":                     # the packed app finds no certificates by itself
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+
 # Let the page play the assistant's voice without a click first. DirectComposition
 # is off because on some GPU drivers it presents a frameless WebView2 window as
 # solid black; GPU rasterisation stays on, so the animations stay smooth.
@@ -57,7 +61,15 @@ from core import (config, consent, dock, eyes, fast, hindi, history, memory, poi
                   winutil)
 from core.config import RES_DIR
 
+if winutil.IS_MAC:
+    from core import mac
+
 APP_NAME = "ROBOO"
+
+
+_MAC_NOTE = """- This is a Mac. Write shortcuts the Windows way (ctrl+t, ctrl+s): press_keys turns them into the Mac's own. \
+"Notepad" is TextEdit here, "file explorer" is Finder, and deleted files go to the Trash.
+"""
 
 
 def system_prompt(cfg: dict, unfinished: list | tuple = ()) -> str:
@@ -73,7 +85,7 @@ what is missing now, without repeating steps that are done. A message that was o
 sent: look, or ask, before sending it again. Any other request has nothing to do with it: just do that.
 
 """
-    return f"""You are {nick}, a personal AI assistant that lives on {user}'s Windows computer - \
+    return f"""You are {nick}, a personal AI assistant that lives on {user}'s {'Mac' if winutil.IS_MAC else 'Windows computer'} - \
 in the spirit of JARVIS: quick, sharp and completely dependable.
 
 Your name is {nick}. The user's name is {user}. Address them as "{address}" now and then, naturally.
@@ -127,7 +139,7 @@ answers with what is new on the screen: go on from that, and call screen_items o
 things by hand: drag. Never fill in passwords or codes.
 - To do something inside an app (new tab, save), use press_keys with its shortcut \
 (new tab = ctrl+t, save = ctrl+s, find = ctrl+f, address bar = ctrl+l, close tab = ctrl+w).
-- Files: manage_files moves, copies, renames, deletes, makes folders and undoes ("wapas karo"). A rough \
+{_MAC_NOTE if winutil.IS_MAC else ""}- Files: manage_files moves, copies, renames, deletes, makes folders and undoes ("wapas karo"). A rough \
 name is enough; if it answers that several match, ask {user} which one.
 - What {user} said is what you do: never ask "shall I?" or "are you sure?", call the tool. Do exactly that, with \
 their exact words for a message or a text, nothing added. The one exception is deleting: call the tool \
@@ -1139,8 +1151,8 @@ class Api:
         again = self._started
         if not self._started:
             self._started = True
-            for job in (lambda: winutil.IS_WIN and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up,
-                        lambda: winutil.IS_WIN and winutil.hotkey(
+            for job in (lambda: winutil.CONTROL and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up,
+                        lambda: winutil.CONTROL and winutil.hotkey(
                             self._hotkey, lambda n: self.push({"type": "hotkey_name", "name": n}))):
                 threading.Thread(target=job, daemon=True).start()
         if not a.listener.ok:
@@ -1151,13 +1163,21 @@ class Api:
 
     def _start_dock(self):
         a, cfg = self._assistant, config.load()
-        d = dock.Dock(APP_NAME, lambda mini: self.push({"type": "dock", "mini": mini}), self._pill,
+        d = (dock.MacDock if winutil.IS_MAC else dock.Dock)(APP_NAME, lambda mini: self.push({"type": "dock", "mini": mini}), self._pill,
                       lambda spot: config.save({"dock": spot}), cfg["dock"])
+        d.window = self._window.native
         a.dock = d
         tools.ctx.pointer = pointer
         tools.ctx.eyes = eyes.Eyes(lambda: a.busy or a._talking(), lambda: d.pill.box() if d.mini else None)
         a.pill_prefs()
-        self._watch_page()
+        if winutil.IS_MAC:
+            self._may_listen.set()
+            missing = mac.ask_permissions()
+            if missing:
+                self.push({"type": "notice", "title": "PERMISSION", "message":
+                           f"Mac ki Settings > Privacy & Security mein ROBOO ko on karo: {', '.join(missing)}. Phir ROBOO dobara kholo."})
+        else:
+            self._watch_page()
         d.watch()
 
     def _pill(self, what: str) -> None:
@@ -1195,8 +1215,11 @@ class Api:
             print(f"[UI] cannot watch the page: {e}", flush=True)
 
     def _hotkey(self):
-        import winsound
-        winsound.MessageBeep()                   # ROBOO may be behind other windows
+        if winutil.IS_MAC:
+            mac.beep()
+        else:
+            import winsound
+            winsound.MessageBeep()               # ROBOO may be behind other windows
         self.push({"type": "hotkey"})            # the page handles it like a mic tap
 
     def _check_update(self):
@@ -1228,7 +1251,7 @@ class Api:
                 print("[Voice] the page did not say that it finished speaking: listening again", flush=True)
                 self._assistant.speech_over()
             if muted and not was:
-                self.push({"type": "notice", "title": "MICROPHONE", "message": "Mic Windows mein mute hai, isliye sun nahi sakta. Unmute karo."})
+                self.push({"type": "notice", "title": "MICROPHONE", "message": f"Mic {'Mac ki Settings' if winutil.IS_MAC else 'Windows'} mein mute hai, isliye sun nahi sakta. Unmute karo."})
             elif was and not muted:
                 self.push({"type": "notice", "title": "MICROPHONE", "message": "Mic chalu hai, bolo."})
             time.sleep(3)
@@ -1365,6 +1388,8 @@ class Api:
 def _fill_work_area() -> None:
     """Frameless windows ignore `maximized`, so size the window to the screen's
     work area (everything except the taskbar) directly."""
+    if winutil.IS_MAC:
+        return mac.fill_screen(webview.windows[0].native)
     if os.name != "nt":
         return
     try:
@@ -1385,6 +1410,8 @@ def main():
     if os.name == "nt":
         import ctypes                            # own taskbar button, not grouped under Python
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("rajvardhan4.ROBOO")
+    if winutil.IS_MAC:
+        mac.let_page_listen()
     api = Api()
     # Opens maximised: the HUD is designed to own the screen, and it sidesteps
     # display-scaling maths. The restore size below is used when un-maximised.
@@ -1404,6 +1431,8 @@ WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 
 def _message(text: str, error: bool = True) -> None:
+    if winutil.IS_MAC:
+        return mac.message(text)
     try:
         import ctypes
         ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x10 if error else 0x40)
@@ -1453,6 +1482,7 @@ if __name__ == "__main__":
         except OSError:
             pass
         _message("ROBOO could not start.\n\n"
-                 "Try: right-click the downloaded zip -> Properties -> tick 'Unblock' -> OK, "
-                 f"then extract it again.\n\nDetails were saved to:\n{log}")
+                 + ("" if winutil.IS_MAC else "Try: right-click the downloaded zip -> Properties -> tick 'Unblock' -> OK, "
+                                              "then extract it again.\n\n")
+                 + f"Details were saved to:\n{log}")
         sys.exit(1)

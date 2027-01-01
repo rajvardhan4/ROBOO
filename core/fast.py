@@ -99,10 +99,10 @@ def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
     if name == "power" and args.get("action") in ("shutdown", "restart"):
         return "15 second mein band ho raha hai, rokna ho to ruko bolo." if hi else "In 15 seconds. Say stop to cancel."
     if name == "manage_files" and args.get("action") != "undo" and hi:
-        m = re.match(r"(Moved to the Recycle Bin:|Moved|Copied|Renamed|Made the folder) ?(.*)", out)
+        m = re.match(r"(Moved to the (?:Recycle Bin|Trash):|Moved|Copied|Renamed|Made the folder) ?(.*)", out)
         if not m:
             return None                       # a question or a problem: the AI should say it
-        return {"Moved to the Recycle Bin:": "Recycle Bin mein daal di.", "Moved": "Move kar di.",
+        return {"Moved to the Recycle Bin:": "Recycle Bin mein daal di.", "Moved to the Trash:": "Trash mein daal di.", "Moved": "Move kar di.",
                 "Copied": "Copy kar di.", "Renamed": "Naam badal diya.", "Made the folder": "Folder bana diya."}[m.group(1)]
     if name == "close_app":
         return "Band kar diya." if hi else "Closed."

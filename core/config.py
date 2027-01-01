@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core import secret
 
-VERSION = "1.7.1"
+VERSION = "1.8.0"
 
 
 def base_dir() -> Path:
@@ -24,7 +24,8 @@ FROZEN = getattr(sys, "frozen", False)
 RES_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
 # The packaged app keeps each user's settings and memory in their own profile,
 # so it works wherever the .exe is unzipped (even a read-only folder).
-_USER_DIR = Path(os.environ.get("APPDATA", Path.home())) / "ROBOO" if FROZEN else BASE_DIR
+_PROFILE = Path.home() / "Library/Application Support" if sys.platform == "darwin" else Path(os.environ.get("APPDATA", Path.home()))
+_USER_DIR = _PROFILE / "ROBOO" if FROZEN else BASE_DIR
 CONFIG_DIR = _USER_DIR / "config"
 CONFIG_FILE = CONFIG_DIR / "settings.json"
 DATA_DIR = _USER_DIR / "data"
