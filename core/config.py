@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core import secret
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 
 def base_dir() -> Path:
@@ -40,7 +40,7 @@ DEFAULTS: dict = {
     "model": "",
     "voice": "en-IN-PrabhatNeural",
     "language": "en-IN",       # speech recognition language
-    "theme": "cyan",
+    "theme": "light",                     # or "dark"
     "voice_enabled": True,     # speak replies aloud
     "auto_listen": False,      # keep the mic open between turns
     "eleven_key": "",          # ElevenLabs, optional: real human voices (core/eleven.py)

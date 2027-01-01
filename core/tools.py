@@ -1200,7 +1200,7 @@ def quit_yourself() -> str:
 
 
 @tool("move_yourself", "Move YOUR OWN small window (the pill that stays on top) to a place on the screen, "
-      "or change your size: full = the big HUD, mini = the pill.",
+      "or change your size: full = the big window, mini = the small sphere.",
       {"to": {"type": "string", "enum": ["top-left", "top", "top-right", "left", "center", "right",
                                          "bottom-left", "bottom", "bottom-right", "full", "mini"]}}, ["to"])
 def move_yourself(to: str) -> str:

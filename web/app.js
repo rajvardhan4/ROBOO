@@ -6,11 +6,11 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FEMALE = ["en-IN-NeerjaNeural", "hi-IN-SwaraNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural"];
 const EAR = { min: .012, blocks: 4 };                  // how loud, and for how many 50 ms, the user must be
-const THEMES = { cyan: "#19f0ff", amber: "#ffba28", azure: "#46a0ff", emerald: "#28ff96", crimson: "#ff3c5a", violet: "#b978ff" };
+const LOOKS = { light: "Light", dark: "Dark" };
 
 // Mock backend so the page can be previewed in a normal browser (?mock=1).
 const MOCK = {
-  _cfg: { nickname: "", user_name: "", provider: "", model: "", base_url: "", voice: "en-IN-PrabhatNeural", language: "en-IN", theme: "cyan", voice_enabled: true, auto_listen: false },
+  _cfg: { nickname: "", user_name: "", provider: "", model: "", base_url: "", voice: "en-IN-PrabhatNeural", language: "en-IN", theme: "light", voice_enabled: true, auto_listen: false },
   async ui_ready() { return this.get_state(); },
   async get_state() {
     return { configured: !!this._cfg.nickname, config: { ...this._cfg, has_key: false },
@@ -67,12 +67,14 @@ const NX = {
       case "mic_status": this.micStatus(ev.ok, ev.device); break;
       case "speak_resume": this.goOn(); break;
       case "ear": this.openEar(); break;
-      case "reminder": this.toast("REMINDER", ev.message); break;
+      case "reminder": this.toast("Reminder", ev.message); break;
       case "notice": this.toast(ev.title, ev.message); break;
+      case "look": HUD.look(ev.x * innerWidth, ev.y * innerHeight); break;    // the cursor, outside this window
+      case "think": this.newSteps(ev.say); break;
       case "dock": HUD.S.paused = ev.mini; break;      // the small window is drawn by Python
       case "stop": this.stop(); break;
       case "skip": case "merge": [...$("chat").querySelectorAll(".msg.user")].pop()?.remove(); break;   // not for ROBOO / goes on in the next one
-      case "hotkey_name": this.hotkey = ev.name; this.ticker(); $("micBtn").title = `Talk (Ctrl+Space here, ${ev.name} from any app)`; break;
+      case "hotkey_name": $("micBtn").title = `Talk (Ctrl+Space here, ${ev.name} from any app)`; break;
       case "hotkey": if (!document.querySelector(".overlay.show")) this.micPress(); break;
       case "memory": if (this.st) { this.st.memory = ev.facts; this.renderMemory(); } break;
       case "mode": this.activeModel = null; this.showMode(ev.mode); break;
@@ -82,36 +84,55 @@ const NX = {
 
   setState(s) {
     HUD.S.state = s;
-    const el = $("stateText");
-    const label = { IDLE: "STANDBY", RECOGNISING: "DECODING SPEECH" }[s] || s;
-    el.textContent = label; el.dataset.s = s;
     const busy = ["THINKING", "PROCESSING", "RECOGNISING"].includes(s);
+    document.documentElement.dataset.state = s;
     $("micBtn").classList.toggle("live", s === "LISTENING");
-    $("micBtn").classList.toggle("busy", busy);
-    $("stopBtn").classList.toggle("show", busy || s === "SPEAKING");
-    $("micLabel").textContent = s === "LISTENING" ? "LISTENING... SPEAK NOW"
-      : s === "RECOGNISING" ? "DECODING..." : busy ? "WORKING..."
-      : s === "SPEAKING" ? "TAP TO INTERRUPT" : "TAP TO SPEAK";
+    $("stopBtn").classList.toggle("on", busy || s === "SPEAKING");
+    $("cmd").placeholder = s === "LISTENING" ? "Listening... speak, or type here" : busy ? "Working on it..." : s === "SPEAKING" ? "Just talk to interrupt..." : "Type or speak...";
+    clearTimeout(this._stepT);
+    if (!busy) this._stepT = setTimeout(() => $("steps").classList.add("out"), 6000);
+  },
+
+  // What ROBOO says, under the robot. Never the user's own words.
+  caption(text) {
+    const el = $("caption"); clearTimeout(this._capT);
+    el.textContent = text; el.classList.toggle("on", !!text); el.scrollTop = el.scrollHeight;
+    if (text) this._capT = setTimeout(() => this.caption(""), 9000 + text.length * 70);
+  },
+  newSteps(first) {
+    this.caption(""); const box = $("steps"); box.classList.remove("out");
+    box.innerHTML = first ? `<div class="task first"><i class="ic"></i><span class="nm"></span></div>` : "";
+    if (first) box.querySelector(".nm").textContent = first;
+  },
+  step(ev) {
+    const box = $("steps"); box.classList.remove("out"); box.querySelector(".first")?.remove();
+    let el = ev.id && box.querySelector(`[data-id="${ev.id}"]`);
+    if (!el) { el = document.createElement("div"); if (ev.id) el.dataset.id = ev.id; el.innerHTML = `<i class="ic"></i><span class="nm"></span>`; box.append(el); }
+    el.className = `task ${ev.status === "running" || ev.status === "scheduled" ? "" : ev.status}`;
+    el.querySelector(".nm").textContent = ev.say || ev.name.replace(/_/g, " ");
+    while (box.children.length > 4) box.firstChild.remove();
   },
 
   // ── chat ────────────────────────────────────────────────────────
   // The reply grows in place while the AI is still writing it.
   streamMsg(text) {
+    this.caption(text);
     if (!this.live) this.live = this.addMsg("assistant", "", "", true, true);
     this.live.textContent = text;
     $("chat").scrollTop = $("chat").scrollHeight;
   },
 
   addMsg(role, text, source, old, now) {
+    if (role === "assistant" && !old) this.caption(text);
     if (role === "assistant" && this.live && !old) {   // the finished text of the live message
       this.live.textContent = text; this.live = null; return;
     }
     const chat = $("chat");
     const m = document.createElement("div");
     m.className = `msg ${role}`;
-    const who = role === "user" ? (this.st?.config.user_name || "YOU") : (this.st?.config.nickname || "ROBOO");
-    const time = old && !now ? "EARLIER" : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    m.innerHTML = `<div class="meta">${esc(who.toUpperCase())} // ${time}${source === "voice" ? " // VOICE" : ""}</div><div class="body"></div>`;
+    const who = role === "user" ? (this.st?.config.user_name || "You") : (this.st?.config.nickname || "ROBOO");
+    const time = old && !now ? "earlier" : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    m.innerHTML = `<div class="meta">${esc(who)} · ${time}${source === "voice" ? " · voice" : ""}</div><div class="body"></div>`;
     chat.appendChild(m);
     const body = m.querySelector(".body");
     if (role === "assistant" && !old) {
@@ -130,6 +151,7 @@ const NX = {
   },
 
   task(ev) {
+    this.step(ev);
     const box = $("tasks");
     box.querySelector(".empty")?.remove();
     let el = ev.id && box.querySelector(`[data-id="${ev.id}"]`);
@@ -142,19 +164,19 @@ const NX = {
     el.querySelector(".nm").textContent = ev.say || ev.name.replace(/_/g, " ");
     el.querySelector(".nm").classList.toggle("say", !!ev.say);
     el.querySelector(".dt").textContent = ev.detail || "";
-    el.querySelector(".ms").textContent = ev.ms != null ? `${ev.ms}ms` : ev.status === "scheduled" ? "SCHED" : "...";
+    el.querySelector(".ms").textContent = ev.ms != null ? `${ev.ms}ms` : ev.status === "scheduled" ? "later" : "...";
     while (box.children.length > 25) box.lastChild.remove();
   },
 
   intel(ev) {
     const box = $("intelCards");
-    $("radar").style.display = "none";
-    let html = `<div class="icard"><h4>${esc(ev.kind)} // ${esc(ev.title)}</h4>`;
+    clearTimeout(this._cardT); this._cardT = setTimeout(() => { box.innerHTML = ""; }, 25000);
+    let html = `<div class="icard"><h4>${esc(ev.title)}</h4><button class="close" onclick="this.parentNode.remove()">&times;</button>`;
     if (ev.kind === "search") {
-      html += (ev.items || []).map((x) => `<div class="res" data-url="${esc(x.url)}"><b>${esc(x.title)}</b><span>${esc(x.snippet)}</span></div>`).join("") || "<div class='empty'>NO RESULTS</div>";
+      html += (ev.items || []).map((x) => `<div class="res" data-url="${esc(x.url)}"><b>${esc(x.title)}</b><span>${esc(x.snippet)}</span></div>`).join("") || "<div class='empty'>No results</div>";
     } else if (ev.kind === "weather") {
       const d = ev.data;
-      html += `<div class="wx"><div class="t">${esc(d.temp_c)}°</div><div class="d">${esc(d.desc)}<small>FEELS ${esc(d.feels_c)}° · HUM ${esc(d.humidity)}% · WIND ${esc(d.wind_kmph)} KM/H</small></div></div>
+      html += `<div class="wx"><div class="t">${esc(d.temp_c)}°</div><div class="d">${esc(d.desc)}<small>Feels ${esc(d.feels_c)}° · humidity ${esc(d.humidity)}% · wind ${esc(d.wind_kmph)} km/h</small></div></div>
         <div class="fc">${(d.forecast || []).map((f) => `<div>${esc(String(f.date).slice(5) || f.date)}<br>${esc(f.max)}° / ${esc(f.min)}°</div>`).join("")}</div>`;
     } else if (ev.kind === "video") {
       html += `<div class="res" data-url="${esc(ev.url)}"><img src="https://i.ytimg.com/vi/${esc(ev.id)}/hqdefault.jpg" alt=""><b>▶ ${esc(ev.title)}</b></div>`;
@@ -231,7 +253,7 @@ const NX = {
       this.playing = false; this.fakeSpeak = false;
       if (!this.utts.length) {
         if (!ended.length) return;
-        this.api.speech_done(); setTimeout(() => { if (!this.utts.length) $("subtitle").textContent = ""; }, 600);
+        this.api.speech_done();
       } else {                                         // still being written, or working
         const w = this.utts.find((x) => x.next);
         if (w) this.api.speech_gap(w.id, w.next);
@@ -240,7 +262,6 @@ const NX = {
     }
     const part = u.parts[u.next];
     this.utt = u; u.busy = true;
-    this.subtitle(part.text);
     const after = () => { if (this.utt !== u || u.done) return; u.busy = false; u.next++; this.playNext(); };
     if (part.audio) {
       const a = new Audio("data:audio/mpeg;base64," + part.audio);
@@ -281,27 +302,16 @@ const NX = {
     this.playing = false; this.fakeSpeak = false;
   },
 
-  subtitle(text) {
-    const el = $("subtitle"), words = String(text || "").split(/\s+/);
-    clearInterval(this._subT);
-    let i = 0; el.textContent = "";
-    this._subT = setInterval(() => {
-      i++; el.textContent = words.slice(Math.max(0, i - 14), i).join(" ");
-      if (i >= words.length) clearInterval(this._subT);
-    }, 200);
-  },
-
   // ── voice in ────────────────────────────────────────────────────
   async micPress() {
     this.ensureAudio();
     if (HUD.S.state === "SPEAKING") { this.stopSpeech(); this.api.speech_done(); }
     const r = await this.api.mic_press();
-    if (!r.ok) this.toast("MICROPHONE", r.error || "Not available");
+    if (!r.ok) this.toast("Microphone", r.error || "Not available");
   },
   micStatus(ok, device) {
-    $("chipMic").classList.toggle("on", !!ok);
-    $("chipMic").title = device || "No microphone";
-    if (!ok) this.toast("MICROPHONE", "No working microphone found - typing still works.");
+    $("micBtn").classList.toggle("off", !ok);
+    if (!ok) this.toast("Microphone", "No working microphone found - typing still works.");
   },
 
   send() {
@@ -363,17 +373,19 @@ const NX = {
 
   // Drop whatever is going on: speech, the AI's turn, queued requests.
   stop() {
-    this.stopSpeech(); $("subtitle").textContent = "";
+    this.stopSpeech(); this.caption("");
     this.api.stop(); this.api.speech_done();
   },
 
   // ── memory / toasts ───────────────────────────────────
+  openHistory() { $("history").classList.toggle("show"); $("chat").scrollTop = $("chat").scrollHeight; },
+  closeHistory() { $("history").classList.remove("show"); },
   openMemory() { this.renderMemory(); $("memory").classList.add("show"); },
   closeMemory() { $("memory").classList.remove("show"); },
   renderMemory() {
     const list = this.st?.memory || [];
     $("memList").innerHTML = list.length ? list.map((m, i) => `<div class="m" style="animation-delay:${i * 30}ms"><p>${esc(m.fact)}</p><small>${esc(m.at)}</small><button onclick="NX.delMem(${i})">✕</button></div>`).join("")
-      : `<div class="empty">MEMORY BANK EMPTY — tell your assistant about yourself</div>`;
+      : `<div class="empty">Nothing yet. Tell your assistant about yourself.</div>`;
   },
   async delMem(i) { this.st.memory = await this.api.delete_memory(i); this.renderMemory(); },
   toast(title, msg) {
@@ -381,7 +393,7 @@ const NX = {
     t.innerHTML = `<b>${esc(title)}</b>${esc(msg)}`; $("toasts").appendChild(t);
     setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 600); }, 6000);
   },
-  clearChat() { $("chat").innerHTML = ""; $("tasks").innerHTML = `<div class="empty">NO ACTIVE TASKS</div>`; $("intelCards").innerHTML = ""; $("radar").style.display = ""; this.api.clear_chat(); },
+  clearChat() { $("chat").innerHTML = ""; $("tasks").innerHTML = `<div class="empty">Nothing done yet</div>`; $("intelCards").innerHTML = ""; this.newSteps(""); this.api.clear_chat(); },
   win(a) { this.api["win_" + a]?.(); },
 
   // ── speed modes ─────────────────────────────────────────────────
@@ -394,7 +406,7 @@ const NX = {
     box.querySelectorAll("button").forEach((b) => b.onclick = async () => {
       this.showMode(b.dataset.m);
       const r = await this.api.set_mode(b.dataset.m);
-      if (r?.message) this.toast("MODE", r.message);
+      if (r?.message) this.toast("Mode", r.message);
     });
     this.showMode(this.st?.config.mode || "fast");
   },
@@ -403,98 +415,34 @@ const NX = {
     if (this.st) this.st.config.mode = m;
     $("modes").querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.m === m));
     const c = this.st?.config || {}, p = this.st?.presets?.[c.provider];
-    if (this.st?.configured) $("brandModel").textContent = `${(p?.label || c.provider || "").toUpperCase()} · ${this.activeModel || c.model}`;
+    if (this.st?.configured) $("link").title = `${p?.label || c.provider || ""} · ${this.activeModel || c.model}`;
   },
 
   // ── status / chrome ─────────────────────────────────────────────
   applyState(st) {
     this.st = st;
     const c = st.config;
-    document.documentElement.dataset.theme = c.theme || "cyan";
-    HUD.refreshTheme();
-    const nick = (c.nickname || "ROBOO").toUpperCase();
-    HUD.S.nick = nick; document.title = nick;
-    const bn = $("brandName"); bn.textContent = nick; bn.dataset.text = nick;
-    const p = st.presets[c.provider];
-    $("brandModel").textContent = st.configured ? `${(p?.label || c.provider).toUpperCase()} · ${c.model}` : "NOT LINKED";
-    $("chipAI").classList.toggle("on", st.configured);
-    $("chipAI").title = st.configured ? `${p?.label} / ${c.model}` : "No AI connected";
-    $("chipMic").classList.toggle("on", !!st.mic?.ok);
+    this.pickTheme(c.theme);
+    const nick = c.nickname || "ROBOO";
+    HUD.S.nick = nick; document.title = nick.toUpperCase(); $("brandName").textContent = nick;
+    $("link").classList.toggle("on", st.configured);
+    $("micBtn").classList.toggle("off", !st.mic?.ok);
     this.renderModes();
-    this.ticker();
-  },
-
-  ticker() {
-    const c = this.st?.config || {};
-    const items = [`${(c.nickname || "ROBOO").toUpperCase()} ONLINE`, `PROVIDER ${String(c.provider || "none").toUpperCase()}`, `MODEL ${c.model || "-"}`,
-      `VOICE ${c.voice || "-"}`, `SKILLS ${this.st?.tools?.length || 0}`, "CTRL+SPACE = TALK", ...(this.hotkey ? [`${this.hotkey.toUpperCase()} = TALK FROM ANY APP`] : []), "ESC = STOP",
-      ...Array.from({ length: 4 }, () => "0x" + Math.floor(Math.random() * 0xffffff).toString(16).toUpperCase().padStart(6, "0"))];
-    const s = items.join("   ◆   ") + "   ◆   ";
-    $("ticker").textContent = s + s;
-  },
-
-  async pollStats() {
-    try {
-      const s = await this.api.stats();
-      HUD.S.stats = s; HUD.pushNet(s.up, s.down);
-      const kb = (b) => b > 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : (b / 1e3).toFixed(0) + " KB/s";
-      $("rUpS").textContent = kb(s.up); $("rDown").textContent = kb(s.down);
-      $("rRam").textContent = `${s.ram_used} / ${s.ram_total} GB`; $("rProcs").textContent = s.procs;
-      const u = s.uptime; $("rUp").textContent = `${Math.floor(u / 3600)}h ${String(Math.floor(u % 3600 / 60)).padStart(2, "0")}m`;
-    } catch (e) { /* ignore */ }
-    $("chipNet").classList.toggle("on", navigator.onLine);
-  },
-
-  clock() {
-    const d = new Date();
-    $("clock").textContent = d.toLocaleTimeString([], { hour12: false });
-    $("date").textContent = d.toLocaleDateString([], { weekday: "short", day: "2-digit", month: "short", year: "numeric" }).toUpperCase();
-  },
-
-  glitchLoop() {
-    document.querySelectorAll(".glitch").forEach((el) => { el.classList.add("g"); setTimeout(() => el.classList.remove("g"), 360); });
-    setTimeout(() => this.glitchLoop(), 3500 + Math.random() * 4000);
-  },
-
-  // ── boot ────────────────────────────────────────────────────────
-  async boot() {
-    const lines = ["BIOS HANDSHAKE ........................ OK", "LOADING NEURAL CORE KERNEL .............. OK",
-      "MOUNTING MEMORY BANKS ................... OK", "CALIBRATING AUDIO ARRAYS ................ OK",
-      "SYNCING HOLOGRAPHIC RENDERER ............ OK", "ESTABLISHING AI UPLINK .................. OK",
-      "LOADING SKILL MATRIX .................... OK", "SECURITY PROTOCOLS ARMED ................ OK", "ALL SYSTEMS NOMINAL."];
-    const log = $("bootLog");
-    for (let i = 0; i < lines.length; i++) {
-      const [a, b] = lines[i].split(/(OK)$/);
-      log.innerHTML += `&gt; ${esc(a)}${b ? '<span class="ok">OK</span>' : ""}\n`;
-      log.scrollTop = log.scrollHeight;
-      const p = Math.round((i + 1) / lines.length * 100);
-      $("bootFill").style.width = p + "%"; $("bootPct").textContent = p;
-      await sleep(170 + Math.random() * 120);
-    }
-    await sleep(350);
   },
 
   async init() {
     HUD.start();
-    this.clock(); setInterval(() => this.clock(), 1000);
-    const bootDone = window.pywebview?.api && sessionStorage.again ? 0 : this.boot();
-    sessionStorage.again = 1;
     this.api = await getApi();
     const st = await this.api.ui_ready();
     this.applyState(st);
     this.fillSetup();
     (st.chat || []).slice(-20).forEach((m) => this.addMsg(m.role, m.text, "", true));
-    await bootDone;
-    $("boot").classList.add("gone");
     $("app").classList.add("on");
-    setTimeout(() => $("boot").remove(), 1000);
-    this.pollStats(); setInterval(() => this.pollStats(), 1000);
-    this.glitchLoop();
     this.bindKeys();
     HUD.S.paused = !!st.mini;
     if (st.again) return;                              // the page was reloaded: no second greeting
     if (!st.configured) this.openSetup(false);
-    else setTimeout(() => this.api.greet(), 900);
+    else setTimeout(() => this.api.greet(), 700);
   },
 
   bindKeys() {
@@ -502,11 +450,12 @@ const NX = {
     $("sendBtn").onclick = () => this.send();
     $("micBtn").onclick = () => this.micPress();
     $("stopBtn").onclick = () => this.stop();
-    $("reactor").onclick = () => this.micPress();   // the core itself is a talk button
+    $("robot").onclick = () => this.micPress();     // the robot itself is a talk button
     window.addEventListener("keydown", (e) => {
       if (e.ctrlKey && e.code === "Space") { e.preventDefault(); this.micPress(); }
       if (e.key === "Escape") {
         if ($("memory").classList.contains("show")) return this.closeMemory();
+        if ($("history").classList.contains("show")) return this.closeHistory();
         if (["SPEAKING", "THINKING", "PROCESSING"].includes(HUD.S.state)) this.stop();
       }
     });
@@ -520,9 +469,9 @@ const NX = {
     $("fProvider").innerHTML = Object.entries(st.presets).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
     $("fVoice").querySelectorAll("button").forEach((b) => b.onclick = () => this.pickVoice(b.dataset.v));
     $("fLang").innerHTML = st.languages.map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
-    $("themes").innerHTML = Object.entries(THEMES).map(([k, v]) => `<button type="button" data-t="${k}" title="${k}" style="background:${v};box-shadow:0 0 12px ${v}"></button>`).join("");
+    $("themes").innerHTML = Object.entries(LOOKS).map(([k, v]) => `<button type="button" data-t="${k}">${v}</button>`).join("");
     $("themes").querySelectorAll("button").forEach((b) => b.onclick = () => this.pickTheme(b.dataset.t));
-    $("fNick").oninput = () => { const v = ($("fNick").value || "YOUR AI").toUpperCase(); $("nickPreview").textContent = v; $("nickPreview").dataset.text = v; };
+    $("fNick").oninput = () => { $("nickPreview").textContent = $("fNick").value || "Your AI"; };
     $("fKey").oninput = () => { clearTimeout(this._kt); this._kt = setTimeout(() => this.detect(), 350); };
     $("fProvider").onchange = () => this.providerChanged(true);
     if (!this._bound) {
@@ -541,7 +490,7 @@ const NX = {
     this.pickVoice(FEMALE.includes(c.voice) ? "en-IN-NeerjaNeural" : "en-IN-PrabhatNeural");
     $("fLang").value = c.language;
     $("fVoiceOn").checked = !!c.voice_enabled; $("fAuto").checked = !!c.auto_listen;
-    this.pickTheme(c.theme || "cyan", true);
+    this.pickTheme(c.theme);
     this.providerChanged(false);
     if (!$("fModel").value) $("fModel").value = this.st.presets[$("fProvider").value]?.model || "";
     $("setupMsg").textContent = ""; $("setupMsg").className = "setup-msg";
@@ -551,15 +500,15 @@ const NX = {
   openSetup(settings) {
     this.settingsMode = settings;
     $("setup").classList.toggle("settings", settings);
-    $("setupKicker").textContent = settings ? "SYSTEM CONFIGURATION // SETTINGS" : "FIRST BOOT // SYSTEM INITIALIZATION";
-    $("activateBtn").querySelector("span").textContent = settings ? "SAVE" : "ACTIVATE";
+    $("setupKicker").textContent = settings ? "Settings" : "Welcome";
+    $("activateBtn").querySelector("span").textContent = settings ? "Save" : "Start";
     this.loadForm();
     if (settings) this.elevenLoad();
     $("setup").classList.add("show");
     setTimeout(() => $(settings ? "fNick" : "fNick").focus(), 300);
   },
   openSettings() { this.openSetup(true); },
-  closeSettings() { this.pickTheme(this.st.config.theme || "cyan", true); $("setup").classList.remove("show"); },
+  closeSettings() { this.pickTheme(this.st.config.theme); $("setup").classList.remove("show"); },
 
   pickVoice(v) {
     this.voice = v;
@@ -567,7 +516,7 @@ const NX = {
   },
 
   // ── ElevenLabs: four voices, each can be swapped ─────────────────
-  SLOTS: { hi_m: "HINDI \u2642", hi_f: "HINDI \u2640", en_m: "ENGLISH \u2642", en_f: "ENGLISH \u2640" },
+  SLOTS: { hi_m: "Hindi \u2642\uFE0E", hi_f: "Hindi \u2640\uFE0E", en_m: "English \u2642\uFE0E", en_f: "English \u2640\uFE0E" },
   elevenSay(text, kind) { const m = $("eMsg"); m.textContent = text; m.className = "hint " + (kind || ""); },
   async elevenLoad() {
     const on = !!this.st.config.has_eleven;
@@ -595,12 +544,12 @@ const NX = {
     const b = $("eConnect"); b.textContent = "..."; b.disabled = true;
     this.elevenSay("Looking for four voices that work with this key. This takes up to a minute.");
     const r = await this.api.eleven_connect($("eKey").value.trim());
-    b.textContent = "CONNECT"; b.disabled = false;
+    b.textContent = "Connect"; b.disabled = false;
     if (!r.ok) return this.elevenSay(r.error, "bad");
     this.st.config.has_eleven = true; $("eKey").value = ""; $("eKey").placeholder = "Saved key \u2014 leave blank to keep";
     this.elevenShow(r.slots, r.voices);
     const n = Object.keys(r.slots).length;
-    this.elevenSay(n === 4 ? "Connected. MALE or FEMALE above decides who speaks; Hindi or English goes by itself." : `Connected. ${n} of 4 voices found; choose the others below.`, "ok");
+    this.elevenSay(n === 4 ? "Connected. Male or Female above decides who speaks; Hindi or English goes by itself." : `Connected. ${n} of 4 voices found; choose the others below.`, "ok");
   },
   async elevenPick(slot, id, name) {
     if (!id) return;
@@ -631,9 +580,9 @@ const NX = {
     await this.elevenLoad(); this.elevenSay("Key removed. The free voices speak again.", "ok");
   },
 
-  pickTheme(t, silent) {
-    this.theme = t;
-    document.documentElement.dataset.theme = t; HUD.refreshTheme();
+  pickTheme(t) {
+    this.theme = t = LOOKS[t] ? t : "light";
+    document.documentElement.dataset.theme = t;
     $("themes").querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.t === t));
   },
 
@@ -642,7 +591,7 @@ const NX = {
     const p = await this.api.detect_provider(key);
     if (p && this.st.presets[p]) {
       $("fProvider").value = p; this.providerChanged(true);
-      const b = $("detectBadge"); b.textContent = "DETECTED: " + this.st.presets[p].label.toUpperCase();
+      const b = $("detectBadge"); b.textContent = "Detected: " + this.st.presets[p].label;
       b.classList.remove("show"); void b.offsetWidth; b.classList.add("show");
       this.scanModels(true);
     }
@@ -665,12 +614,12 @@ const NX = {
   async scanModels(quiet) {
     const btn = $("scanBtn"); btn.textContent = "...";
     const r = await this.api.fetch_models($("fProvider").value, $("fKey").value.trim(), $("fBase").value.trim());
-    btn.textContent = "SCAN";
+    btn.textContent = "Scan";
     const msg = $("setupMsg");
     if (r.ok) {
       if ($("fProvider").value === "gemini") r.models.unshift("auto");
       $("modelList").innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join("");
-      msg.className = "setup-msg ok"; msg.textContent = `${r.models.length} models found — click the MODEL box to pick one.`;
+      msg.className = "setup-msg ok"; msg.textContent = `${r.models.length} models found — click the Model box to pick one.`;
     } else if (!quiet) { msg.className = "setup-msg"; msg.textContent = r.error; }
   },
 
@@ -678,29 +627,29 @@ const NX = {
     const v = {
       nickname: $("fNick").value.trim(), user_name: $("fUser").value.trim(), provider: $("fProvider").value,
       api_key: $("fKey").value.trim(), model: $("fModel").value.trim(), base_url: $("fBase").value.trim(),
-      voice: this.voice || "en-IN-PrabhatNeural", language: $("fLang").value, theme: this.theme || "cyan",
+      voice: this.voice || "en-IN-PrabhatNeural", language: $("fLang").value, theme: this.theme || "light",
     };
     if (this.settingsMode) { v.voice_enabled = $("fVoiceOn").checked; v.auto_listen = $("fAuto").checked; }
     const msg = $("setupMsg"); msg.className = "setup-msg";
     if (!v.nickname) { msg.textContent = "Give your assistant a nickname."; return $("fNick").focus(); }
     const local = ["ollama", "lmstudio"].includes(v.provider);
     if (!v.api_key && !local && !this.st.config.has_key) { msg.textContent = "Paste an API key."; return $("fKey").focus(); }
-    if (!v.model) { msg.textContent = "Choose a model (press SCAN to list them)."; return $("fModel").focus(); }
+    if (!v.model) { msg.textContent = "Choose a model (press Scan to list them)."; return $("fModel").focus(); }
     const c = this.st.config;
     const linkChanged = v.api_key || v.provider !== c.provider || v.model !== c.model || v.base_url !== (c.base_url || "");
-    const btn = $("activateBtn"); btn.classList.add("busy"); btn.querySelector("span").textContent = "LINKING...";
-    msg.className = "setup-msg ok"; msg.textContent = test && linkChanged ? "Establishing neural uplink..." : "Saving...";
+    const btn = $("activateBtn"); btn.classList.add("busy"); btn.querySelector("span").textContent = "Connecting...";
+    msg.className = "setup-msg ok"; msg.textContent = test && linkChanged ? "Connecting to the AI..." : "Saving...";
     const r = await this.api.save_setup(v, !!(test && linkChanged));
-    btn.classList.remove("busy"); btn.querySelector("span").textContent = this.settingsMode ? "SAVE" : "ACTIVATE";
+    btn.classList.remove("busy"); btn.querySelector("span").textContent = this.settingsMode ? "Save" : "Start";
     if (!r.ok) {
-      msg.className = "setup-msg"; msg.textContent = "UPLINK FAILED: " + r.error;
+      msg.className = "setup-msg"; msg.textContent = "Could not connect: " + r.error;
       $("saveAnyway").style.display = ""; return;
     }
     const first = !this.st.configured;
     this.applyState(r.state);
     $("setup").classList.remove("show");
-    if (first) { this.toast("ONLINE", `${v.nickname.toUpperCase()} is now linked to ${r.state.presets[v.provider]?.label}.`); setTimeout(() => this.api.greet(), 500); }
-    else this.toast("SETTINGS", "Configuration saved.");
+    if (first) { this.toast("Ready", `${v.nickname} is now linked to ${r.state.presets[v.provider]?.label}.`); setTimeout(() => this.api.greet(), 500); }
+    else this.toast("Settings", "Saved.");
   },
 
   toggleKey() { const k = $("fKey"); k.type = k.type === "password" ? "text" : "password"; },

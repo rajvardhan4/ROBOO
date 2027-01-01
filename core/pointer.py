@@ -12,7 +12,7 @@ if winutil.IS_MAC:
     from core import mac
 
 
-def _mouse():
+def mouse():
     """(where it is, how to put it somewhere)"""
     if winutil.IS_MAC:
         return mac.position(), mac.moveTo
@@ -23,7 +23,7 @@ def _mouse():
 
 def glide(x: int, y: int, seconds: float | None = None) -> None:
     """Off quickly, arriving softly, slightly curved."""
-    (x0, y0), put = _mouse()
+    (x0, y0), put = mouse()
     dx, dy = x - x0, y - y0
     far = math.hypot(dx, dy)
     took = seconds or min(.28, .10 + far / 7000)

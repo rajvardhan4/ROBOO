@@ -5,7 +5,7 @@ Listening: sounddevice mic stream -> energy-based voice activity detection ->
 Google's free speech recogniser. The sound is sent WHILE you speak, so the text is
 there almost as soon as you stop. No key needed.
 Speaking:  Microsoft Edge neural voices (edge-tts) over one connection that stays
-open -> MP3 bytes, which the UI plays through Web Audio so the HUD can react to the
+open -> MP3 bytes, which the UI plays through Web Audio so the robot can react to the
 waveform. Only when that service cannot be reached does the PC's own voice speak.
 """
 from __future__ import annotations

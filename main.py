@@ -1,5 +1,5 @@
 """
-ROBOO - a personal AI assistant with a holographic HUD.
+ROBOO - a personal AI assistant with a robot whose eyes follow the cursor.
 
 Python runs the brain (any AI provider + tools + voice); the interface is an
 HTML/Canvas page rendered by Edge WebView2 (WebKit on a Mac) through pywebview. The two talk
@@ -407,6 +407,7 @@ class Assistant:
         if self.dock:
             self.dock.pill.words = not self.cfg.get("voice_enabled", True)
             self.dock.pill.auto = bool(self.cfg.get("auto_listen"))
+            self.dock.pill.light = self.cfg.get("theme") != "dark"
 
     # -- conversation --------------------------------------------------------
     TALK = 180                                   # seconds of silence that end a conversation
@@ -1196,7 +1197,7 @@ class Api:
         again = self._started
         if not self._started:
             self._started = True
-            for job in (lambda: winutil.CONTROL and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up,
+            for job in (lambda: winutil.CONTROL and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up, self._watch_cursor,
                         lambda: winutil.CONTROL and winutil.hotkey(
                             self._hotkey, lambda n: self.push({"type": "hotkey_name", "name": n}))):
                 threading.Thread(target=job, daemon=True).start()
@@ -1426,6 +1427,23 @@ class Api:
     def speech_gap(self, sid, spoken):
         self._assistant.speech_gap(sid, int(spoken))
 
+    def _watch_cursor(self):
+        """The robot's eyes follow the cursor outside ROBOO's window too; inside, the page sees it itself."""
+        last = None
+        while not self._closed:
+            time.sleep(.06)
+            d = self._assistant.dock
+            if not d or d.mini or not d.hwnd:
+                continue
+            try:
+                at, (l, t, r, b) = tuple(pointer.mouse()[0]), winutil.box(d.hwnd)
+                if at == last or r - l < 100 or b <= t or (l <= at[0] < r and t <= at[1] < b):
+                    continue
+                last = at
+                self.push({"type": "look", "x": round((at[0] - l) / (r - l), 3), "y": round((at[1] - t) / (b - t), 3)})
+            except Exception:
+                time.sleep(1)                    # no eyes for a moment: nothing to stop for
+
     def dock_to(self, to):
         self._assistant.arrange(to)
 
@@ -1505,12 +1523,12 @@ def main():
     if winutil.IS_MAC:
         mac.let_page_listen()
     api = Api()
-    # Opens maximised: the HUD is designed to own the screen, and it sidesteps
+    # Opens maximised: the page is designed to own the screen, and it sidesteps
     # display-scaling maths. The restore size below is used when un-maximised.
     window = webview.create_window(
         APP_NAME, url=str(RES_DIR / "web" / "index.html"), js_api=api,
         width=1280, height=760, min_size=(200, 60), frameless=True,
-        easy_drag=False, background_color="#01060a",
+        easy_drag=False, background_color="#e9ecf5" if config.load().get("theme") != "dark" else "#0c0e19",
     )
     api._window = window
     window.events.shown += lambda: threading.Timer(0.2, _fill_work_area).start()
@@ -1533,7 +1551,7 @@ def _message(text: str, error: bool = True) -> None:
 
 
 def _webview2_installed() -> bool:
-    """Edge WebView2 draws the HUD. Windows 11 always has it; some older
+    """Edge WebView2 draws the page. Windows 11 always has it; some older
     Windows 10 PCs do not, and pywebview would silently fall back to Internet
     Explorer and show a broken page."""
     if os.name != "nt":

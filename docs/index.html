@@ -3,64 +3,60 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ROBOO — Holographic AI Assistant</title>
-<meta name="description" content="ROBOO is a voice-first AI assistant for Windows and Mac with a sci-fi HUD. Name it, plug in any AI, and talk to it.">
+<title>ROBOO — AI Assistant with a Face</title>
+<meta name="description" content="ROBOO is a voice-first AI assistant for Windows and Mac: a robot whose eyes follow your cursor. Name it, plug in any AI, and talk to it.">
 <link rel="icon" href="logo.png">
-<meta property="og:title" content="ROBOO — Holographic AI Assistant">
+<meta property="og:title" content="ROBOO — AI Assistant with a Face">
 <meta property="og:description" content="Talk to your PC or Mac: it clicks, types, searches and answers.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://rajvardhan4.github.io/ROBOO/">
 <meta property="og:image" content="https://rajvardhan4.github.io/ROBOO/logo.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800;900&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
-  :root { --rgb: 25,240,255; --acc: 255,138,31; --c: rgb(var(--rgb)); --a: rgb(var(--acc)); --bg: #01070b; --dim: rgba(var(--rgb),.55); --faint: rgba(var(--rgb),.14); }
+  :root { --rgb: 128,152,255; --acc: 214,120,246; --c: rgb(var(--rgb)); --a: rgb(var(--acc)); --bg: #0c0e19; --dim: rgba(var(--rgb),.55); --faint: rgba(var(--rgb),.14); }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: #dffcff; font-family: "Rajdhani", system-ui, sans-serif; font-size: 18px; line-height: 1.5; overflow-x: hidden; }
+  body { background: var(--bg); color: #eef1ff; font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif; font-size: 17px; line-height: 1.5; overflow-x: hidden; }
   a { color: var(--c); }
   #bg { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }
   .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
   header { display: flex; align-items: center; justify-content: space-between; padding: 18px 0; }
-  .brand { display: flex; align-items: center; gap: 12px; font-family: Orbitron; font-weight: 900; letter-spacing: 6px; font-size: 22px; color: var(--c); text-shadow: 0 0 12px rgba(var(--rgb),.7); }
+  .brand { display: flex; align-items: center; gap: 12px;  font-weight: 900;  font-size: 22px; color: var(--c);  }
   .brand img { width: 42px; height: 42px; }
-  nav a { margin-left: 22px; font-family: Orbitron; font-size: 12px; letter-spacing: 2px; text-decoration: none; color: var(--dim); }
+  nav a { margin-left: 22px;  font-size: 12px;  text-decoration: none; color: var(--dim); }
   nav a:hover { color: var(--c); }
   .hero { display: grid; grid-template-columns: 1.1fr .9fr; gap: 40px; align-items: center; padding: 60px 0 40px; }
-  .kicker { font-family: "Share Tech Mono"; color: var(--a); letter-spacing: 3px; font-size: 14px; }
-  h1 { font-family: Orbitron; font-weight: 900; font-size: clamp(40px, 7vw, 72px); letter-spacing: 8px; line-height: 1.05; margin: 10px 0 14px; color: #fff; text-shadow: 0 0 22px rgba(var(--rgb),.6); }
+  .kicker {  color: var(--a);  font-size: 14px; }
+  h1 {  font-weight: 900; font-size: clamp(40px, 7vw, 72px);  line-height: 1.05; margin: 10px 0 14px; color: #fff; text-shadow: 0 0 22px rgba(var(--rgb),.6); }
   h1 span { color: var(--c); }
-  .lead { font-size: 21px; color: rgba(223,252,255,.85); max-width: 540px; }
+  .lead { font-size: 21px; color: rgba(226,232,255,.85); max-width: 540px; }
   .cta { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 30px; }
-  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 16px 30px; font-family: Orbitron; font-weight: 800; font-size: 14px; letter-spacing: 3px; text-decoration: none; transition: .2s;
-         clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 16px 30px;  font-weight: 800; font-size: 14px;  text-decoration: none; transition: .2s; border-radius: 18px; }
   .btn.primary { background: var(--c); color: var(--bg); box-shadow: 0 0 26px rgba(var(--rgb),.6); }
   .btn.primary:hover { filter: brightness(1.15); transform: translateY(-2px); }
   .btn.ghost { border: 1px solid var(--dim); color: var(--c); background: rgba(var(--rgb),.06); }
   .btn.ghost:hover { background: rgba(var(--rgb),.16); }
-  .meta { margin-top: 12px; font-family: "Share Tech Mono"; font-size: 13px; color: var(--dim); }
+  .meta { margin-top: 12px;  font-size: 13px; color: var(--dim); }
   .logo-big { width: 100%; max-width: 380px; justify-self: center; filter: drop-shadow(0 0 45px rgba(90,150,255,.45)); animation: float 6s ease-in-out infinite; }
   @keyframes float { 50% { transform: translateY(-14px); } }
   section { padding: 50px 0; }
-  h2 { font-family: Orbitron; font-weight: 800; letter-spacing: 5px; font-size: 24px; color: var(--c); margin-bottom: 24px; display: flex; align-items: center; gap: 12px; }
+  h2 {  font-weight: 800;  font-size: 24px; color: var(--c); margin-bottom: 24px; display: flex; align-items: center; gap: 12px; }
   h2::before { content: ""; width: 5px; height: 22px; background: var(--c); box-shadow: 0 0 10px var(--c); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
-  .card { padding: 20px; background: linear-gradient(140deg, rgba(var(--rgb),.10), rgba(var(--rgb),.02)); border-top: 1px solid var(--dim);
-          clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); }
-  .card b { display: block; font-family: Orbitron; font-size: 13px; letter-spacing: 2px; color: #fff; margin-bottom: 6px; }
-  .card p { font-size: 16px; color: rgba(223,252,255,.75); }
+  .card { padding: 20px; background: linear-gradient(140deg, rgba(var(--rgb),.10), rgba(var(--rgb),.02)); border-top: 1px solid var(--dim); border-radius: 18px; }
+  .card b { display: block;  font-size: 13px;  color: #fff; margin-bottom: 6px; }
+  .card p { font-size: 16px; color: rgba(226,232,255,.75); }
   .steps { counter-reset: s; display: grid; gap: 14px; }
-  .step { counter-increment: s; display: grid; grid-template-columns: 54px 1fr; gap: 16px; align-items: start; padding: 16px; background: rgba(var(--rgb),.05); border-left: 2px solid var(--c); }
-  .step::before { content: counter(s, decimal-leading-zero); font-family: Orbitron; font-weight: 900; font-size: 26px; color: var(--c); }
+  .step { counter-increment: s; display: grid; grid-template-columns: 54px 1fr; gap: 16px; align-items: start; padding: 16px; background: rgba(var(--rgb),.05); border-radius: 16px; }
+  .step::before { content: counter(s, decimal-leading-zero);  font-weight: 900; font-size: 26px; color: var(--c); }
   .step b { color: #fff; }
-  code { font-family: "Share Tech Mono"; background: rgba(var(--rgb),.1); padding: 1px 6px; color: var(--c); }
+  code {  background: rgba(var(--rgb),.1); padding: 1px 6px; color: var(--c); }
   .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-  .mode { padding: 16px; text-align: center; border: 1px solid var(--faint); background: rgba(var(--rgb),.04); }
-  .mode b { font-family: Orbitron; letter-spacing: 2px; color: var(--c); }
+  .mode { border-radius: 16px; padding: 16px; text-align: center; border: 1px solid var(--faint); background: rgba(var(--rgb),.04); }
+  .mode b {   color: var(--c); }
   .mode.sf b { color: var(--a); }
-  details { padding: 14px 18px; background: rgba(var(--rgb),.05); border-left: 2px solid var(--dim); margin-bottom: 10px; }
+  details { padding: 14px 18px; background: rgba(var(--rgb),.05); border-radius: 16px; margin-bottom: 10px; }
   summary { cursor: pointer; font-weight: 700; color: #fff; }
-  details p { margin-top: 8px; color: rgba(223,252,255,.8); font-size: 16px; }
-  footer { padding: 40px 0; text-align: center; font-family: "Share Tech Mono"; font-size: 13px; color: var(--dim); border-top: 1px solid var(--faint); margin-top: 30px; }
+  details p { margin-top: 8px; color: rgba(226,232,255,.8); font-size: 16px; }
+  footer { padding: 40px 0; text-align: center;  font-size: 13px; color: var(--dim); border-top: 1px solid var(--faint); margin-top: 30px; }
   @media (max-width: 760px) {
     .hero { grid-template-columns: 1fr; text-align: center; padding-top: 30px; }
     .lead { margin: 0 auto; } .cta { justify-content: center; } nav { display: none; }
@@ -78,9 +74,9 @@
 
   <div class="hero">
     <div>
-      <div class="kicker">// PERSONAL NEURAL INTERFACE</div>
+      <div class="kicker">Your personal assistant</div>
       <h1>MEET <span>ROBOO</span></h1>
-      <p class="lead">A voice-first AI assistant for Windows and Mac with a holographic sci-fi HUD. Give it a name, plug in any AI, then just talk. It opens apps, searches the web, plays music and controls your computer.</p>
+      <p class="lead">A voice-first AI assistant for Windows and Mac: a robot whose eyes follow your cursor. Give it a name, plug in any AI, then just talk. It opens apps, searches the web, plays music and controls your computer.</p>
       <div class="cta">
         <a class="btn primary" id="dl" href="https://github.com/rajvardhan4/ROBOO/releases/latest/download/ROBOO-Windows.zip">&#x2B07; DOWNLOAD FOR WINDOWS</a>
         <a class="btn primary" id="dlmac" href="https://github.com/rajvardhan4/ROBOO/releases/latest/download/ROBOO-Mac-AppleSilicon.zip">&#x2B07; DOWNLOAD FOR MAC</a>
@@ -121,7 +117,7 @@
       <div class="step"><div><b>Unzip it</b>: right-click the zip, choose <code>Extract All</code>, and open the <code>ROBOO</code> folder.</div></div>
       <div class="step"><div><b>Double-click <code>ROBOO.exe</code>.</b> If Windows shows "Windows protected your PC", click <code>More info</code> and then <code>Run anyway</code>. The app is free and not code-signed.</div></div>
       <div class="step"><div><b>Set it up:</b> pick a nickname and paste an API key. A free Gemini key takes 30 seconds at <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>.</div></div>
-      <div class="step"><div><b>Talk.</b> Press the big mic or <code>Ctrl+Space</code> and say "Chrome kholo" or "aaj ka weather batao".</div></div>
+      <div class="step"><div><b>Talk.</b> Press the mic or <code>Ctrl+Space</code> and say "Chrome kholo" or "aaj ka weather batao".</div></div>
     </div>
     <h2 style="margin-top:42px">INSTALL ON A MAC</h2>
     <div class="steps">
@@ -151,12 +147,12 @@
   function draw(t) {
     const w = cv.width = innerWidth, h = cv.height = innerHeight;
     const g = ctx.createRadialGradient(w * .7, h * .35, 0, w * .7, h * .35, Math.max(w, h) * .7);
-    g.addColorStop(0, "rgba(25,240,255,.10)"); g.addColorStop(1, "rgba(0,0,0,0)");
+    g.addColorStop(0, "rgba(128,152,255,.10)"); g.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = "rgba(25,240,255,.05)";
+    ctx.strokeStyle = "rgba(128,152,255,.05)";
     for (let x = (t * .01) % 60; x < w; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
     for (let y = 0; y < h; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
-    for (const m of motes) { m.y -= .0004 * m.z; if (m.y < 0) m.y = 1; ctx.fillStyle = `rgba(25,240,255,${.2 + .5 * m.z})`; ctx.fillRect(m.x * w, m.y * h, 2 * m.z, 2 * m.z); }
+    for (const m of motes) { m.y -= .0004 * m.z; if (m.y < 0) m.y = 1; ctx.fillStyle = `rgba(128,152,255,${.2 + .5 * m.z})`; ctx.fillRect(m.x * w, m.y * h, 2 * m.z, 2 * m.z); }
     requestAnimationFrame(draw);
   }
   requestAnimationFrame(draw);

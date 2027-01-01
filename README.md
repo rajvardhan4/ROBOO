@@ -1,8 +1,9 @@
 <p align="center"><img src="assets/roboo.png" width="180" alt="ROBOO logo"></p>
 
-# ROBOO — your own holographic AI assistant
+# ROBOO — your own AI assistant with a face
 
-A JARVIS-style desktop assistant for Windows and Mac with a fully animated sci-fi HUD. Name it anything you
+A voice-first desktop assistant for Windows and Mac: a robot whose eyes follow your cursor, and one box to type or
+speak in. Name it anything you
 like, plug in **any** AI provider's API key, and talk to it or type to it. It answers out loud and
 can control your computer.
 
@@ -17,14 +18,14 @@ On Windows you can also double-click `run.bat`. On first launch the setup screen
 
 | Field | What it does |
 |---|---|
-| Assistant nickname | Your assistant's name: shown in the HUD, used in its personality, spoken in greetings |
+| Assistant nickname | Your assistant's name: shown in the header, used in its personality, spoken in greetings |
 | Your name | What it calls you |
 | API key | Paste any key. The provider is detected from the key's prefix |
-| Provider / Model | Press **SCAN** to list the models your key can use |
+| Provider / Model | Press **Scan** to list the models your key can use |
 | Voice / Language | Voice for replies, and the language your speech is recognised in |
 | ElevenLabs (optional) | Your own ElevenLabs API key gives ROBOO four human voices: a Hindi man and woman, an English man and woman. Each can be swapped for any voice of your account, a voice ID, or a recording of your own voice (paid ElevenLabs plans only). Without a key the free voices speak |
 
-Change any of these later from **⚙ SETTINGS**, which also has 6 colour themes, "always listening",
+Change any of these later from **Settings** in the header, which also has a light and a dark look, "always listening",
 and "speak replies".
 
 ## On a Mac
@@ -66,7 +67,7 @@ macOS 14 or newer, Apple Silicon or Intel. Download it from the [releases](https
   then go on without it
 
 ## The small window
-While ROBOO works it shrinks to a glass sphere with living plasma in it and voice bars beneath, which stays above every
+While ROBOO works it shrinks to a glass sphere with a silk wave in it and voice bars beneath, which stays above every
 other window and never takes the keyboard. A card beside it lists every step while it works, each with a tick or a cross. When it is finished it says what it did (with the voice
 switched off, answers are written under the bars). Red glass means the microphone is muted in Windows. Move it with the
 mouse or say "top left mein jao", "center mein aao", "bade ho jao", "chhote ho jao". It steps aside by itself when it has to
@@ -136,7 +137,7 @@ core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural 
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
 core/screen.py       finds buttons and links by name (Windows UI Automation)
-core/pill.py         the small window (core/orb.py: the plasma);  core/dock.py  where it sits
+core/pill.py         the small window (core/orb.py: the sphere);  core/dock.py  where it sits
 core/pointer.py      moves the mouse smoothly;  core/eyes.py  keeps reading the screen
 core/consent.py      were these the user's own words?
 core/files.py        move, copy, rename, Recycle Bin, undo
@@ -146,16 +147,18 @@ core/eleven.py       optional ElevenLabs voices
 core/tell.py         says what was really done, from the tools' own answers
 core/mac.py          all of that for macOS: windows, Accessibility, mouse, keyboard, Keychain
 tests/               python -m unittest discover tests;  mac_live.py tries a real Mac (GitHub's, see .github/workflows)
-web/index.html       HUD layout
-web/style.css        themes, chamfered holo panels, glow, motion
-web/hud.js           canvas renderers: reactor, particle sphere, globe, radar, gauges, waveform
-web/app.js           boot sequence, chat, voice playback, setup/settings, bridge to Python
+web/index.html       the page: robot, header, input box, settings
+web/style.css        light and dark look
+web/robot.js         draws the robot; its eyes follow the cursor (also the logo: assets/make_logo.py)
+web/app.js           chat, steps, voice playback, setup/settings, bridge to Python
 ```
 
 **Flow:** you speak → the mic stream is cut into a sentence by energy-based voice detection →
 Google's free recogniser turns it into text → the chosen AI gets it along with the tool list →
 when the AI calls a tool, Python runs it and sends back the result → the final reply is shown in
-the comms log and turned into an MP3 over one open connection to edge-tts → the page plays it through Web Audio, and the
-analyser's frequency data drives the reactor, spectrum ring and waveform in real time.
+under the robot and turned into an MP3 over one open connection to edge-tts → the page plays it through Web Audio, and the
+analyser's frequency data moves the robot while it speaks.
+
+The earlier sci-fi HUD is kept on the branch `ui-jarvis-hud`.
 
 Settings are in `config/settings.json` (git-ignored; `%APPDATA%\ROBOO` for the .exe).

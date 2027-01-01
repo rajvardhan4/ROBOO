@@ -1,4 +1,4 @@
-"""The small window: a glass sphere full of plasma that floats above all other windows, bars under
+"""The small window: a glass sphere with a silk ribbon in it that floats above all other windows, bars under
 it that follow the voice, and beside it, while it works, a card with every step it takes. ROBOO's
 answers are spoken; only with its voice switched off are they written here."""
 from __future__ import annotations
@@ -113,23 +113,24 @@ def text_image(text: str, size: int, colour: tuple, width: int, lines: int = 1, 
 
 
 @lru_cache(24)
-def _plate(w: int, h: int, colour: tuple, k: float) -> Image.Image:
-    """Dark glass behind the words, so they can be read on any background."""
+def _plate(w: int, h: int, colour: tuple, k: float, light: bool = False) -> Image.Image:
+    """Glass behind the words, so they can be read on any background."""
     img = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
-    ImageDraw.Draw(img).rounded_rectangle([0, 0, w * SS - 1, h * SS - 1], min(h / 2, 15 * k) * SS, fill=(7, 12, 30, 222),
-                                          outline=(*colour, 170), width=max(1, round(1.1 * k * SS)))
+    ImageDraw.Draw(img).rounded_rectangle([0, 0, w * SS - 1, h * SS - 1], min(h / 2, 15 * k) * SS, fill=(252, 253, 255, 240) if light else (7, 12, 30, 222),
+                                          outline=(*colour, 110 if light else 170), width=max(1, round(1.1 * k * SS)))
     return img.resize((w, h), Image.LANCZOS)
 
 
 @lru_cache(32)
-def _steps(rows: tuple, k: float) -> Image.Image:
+def _steps(rows: tuple, k: float, light: bool = False) -> Image.Image:
     """The card with the steps: (text, "running" | "done" | "warn"). The turning sign is drawn later."""
     px = lambda v: round(v * k)
-    tints = {"running": (255, 255, 255), "done": (176, 196, 222), "warn": (255, 196, 150)}
+    tints = {"running": (27, 33, 64), "done": (92, 102, 134), "warn": (178, 62, 30)} if light else \
+        {"running": (255, 255, 255), "done": (176, 196, 222), "warn": (255, 196, 150)}
     texts = [text_image(t, px(12.5), tints[s], px(CARD), 1, s == "running") for t, s in rows]
     wide = max((t.getbbox() or (0, 0, 1, 1))[2] for t in texts)
     w, h = wide + px(42), px(ROW * len(rows) + 13)
-    img = _plate(w, h, (96, 150, 255), k).copy()
+    img = _plate(w, h, (96, 150, 255), k, light).copy()
     for i, (text, (_, state)) in enumerate(zip(texts, rows)):
         y = px(6.5 + ROW * i)
         img.alpha_composite(text, (px(30), y + px(1)))
@@ -139,7 +140,7 @@ def _steps(rows: tuple, k: float) -> Image.Image:
         sign = Image.new("RGBA", (g, g), (0, 0, 0, 0))
         d, t = ImageDraw.Draw(sign), max(1, round(g * .15))
         if state == "done":
-            d.line([(g * .12, g * .55), (g * .40, g * .82), (g * .90, g * .22)], fill=(80, 240, 180, 255), width=t, joint="curve")
+            d.line([(g * .12, g * .55), (g * .40, g * .82), (g * .90, g * .22)], fill=(15, 157, 108, 255) if light else (80, 240, 180, 255), width=t, joint="curve")
         else:
             d.line([(g * .2, g * .2), (g * .8, g * .8)], fill=(255, 120, 100, 255), width=t)
             d.line([(g * .8, g * .2), (g * .2, g * .8)], fill=(255, 120, 100, 255), width=t)
@@ -155,7 +156,7 @@ def _turning(n: int, now: float) -> Image.Image:
 
 
 def draw_bars(w: int, h: int, values: list[float]) -> Image.Image:
-    """The voice: cyan in the middle, pink towards the ends, each bar with a soft light."""
+    """The voice: cyan in the middle, violet towards the ends, each bar with a soft light."""
     img = Image.new("RGBA", (w * SS, h * SS), (90, 170, 255, 0))
     d = ImageDraw.Draw(img)
     step = w * SS / len(values)
@@ -163,7 +164,7 @@ def draw_bars(w: int, h: int, values: list[float]) -> Image.Image:
         t = step * .30
         half = max(t, v * h * SS / 2 * .92)
         x, side = step * (i + .5), abs(i / (len(values) - 1) * 2 - 1)
-        col = _mix(_mix((90, 230, 255), (255, 105, 225), side), (255, 255, 255), min(.45, v * .5))
+        col = _mix(_mix((30, 170, 255), (132, 104, 255), side), (255, 255, 255), min(.25, v * .3))
         d.rounded_rectangle([x - t, h * SS / 2 - half, x + t, h * SS / 2 + half - 1], t, fill=(*col, round(150 + 105 * min(1, v * 2))))
     img = img.resize((w, h), Image.LANCZOS)
     out = Image.new("RGBA", (w, h), (130, 170, 255, 0))
@@ -179,6 +180,7 @@ class Pill:
         self.state, self.line, self.words, self.muted = "IDLE", "", False, False
         self.level, self.open, self.auto = 0.0, False, False
         self.hwnd, self.scale, self.visible = None, 1.0, False
+        self.light = True                        # the look chosen in the settings
         self.dense = 1.0                         # a Mac counts in points: pixels drawn for each of them
         self._xy = (0, 0)
         self.steps: list[list] = []              # [id, text, "running" | "done" | "warn"] of this request
@@ -244,7 +246,7 @@ class Pill:
             self._dx, self._extra = 0, (0, 0)
             return ball
         px = lambda v: round(v * k)
-        card = _steps(rows, round(k, 3))
+        card = _steps(rows, round(k, 3), self.light)
         over = px(22) if self.left else px(8)            # how far it reaches into the empty rim of the sphere's picture
         add = card.width - over
         img = Image.new("RGBA", (ball.width + add, ball.height), (0, 0, 0, 0))
@@ -314,26 +316,26 @@ class Pill:
         put(draw_bars(px(128), px(32), self._bars), x - 64, 136)
 
         if self.words and self.line:
-            words = text_image(self.line, px(17), (238, 246, 255), px(166), 2)
+            words = text_image(self.line, px(17), (27, 33, 64) if self.light else (238, 246, 255), px(166), 2)
             box = words.getbbox() or (0, 0, 1, 1)
             ph = px(57 if box[3] > px(26) else 32)
             words = words.crop((0, 0, box[2], words.height))
             pw = words.width + px(22)
-            put(_plate(pw, ph, col, k), x - pw / k / 2, 174)
+            put(_plate(pw, ph, col, k, self.light), x - pw / k / 2, 174)
             put(words, x - words.width / k / 2, 177)
         for name, (l, t, *_) in self.buttons().items():
             if name != "mic":
-                put(self._button_image(name, px(26), col if name == "full" else (255, 84, 104), self._hot == name), l, t)
+                put(self._button_image(name, px(26), col if name == "full" else (255, 84, 104), self._hot == name, self.light), l, t)
         return img
 
     @staticmethod
     @lru_cache(32)
-    def _button_image(name: str, n: int, col: tuple, hot: bool) -> Image.Image:
+    def _button_image(name: str, n: int, col: tuple, hot: bool, pale: bool = False) -> Image.Image:
         g = n * SS
         b = Image.new("RGBA", (g, g), (0, 0, 0, 0))
         d = ImageDraw.Draw(b)
-        light = _mix(col, (255, 255, 255), .35)
-        d.ellipse([0, 0, g - 1, g - 1], fill=(*_mix((7, 12, 30), col, .45 if hot else .12), 225), outline=(*col, 200), width=round(g * .045))
+        light = _mix(col, (20, 26, 60), .30) if pale else _mix(col, (255, 255, 255), .35)
+        d.ellipse([0, 0, g - 1, g - 1], fill=(*_mix((252, 253, 255) if pale else (7, 12, 30), col, .45 if hot else .12), 235), outline=(*col, 200), width=round(g * .045))
         if name == "stop":
             d.rounded_rectangle([g * .35, g * .35, g * .65, g * .65], g * .06, fill=(*light, 255))
         else:

@@ -1,26 +1,26 @@
-"""The logo is the small window's sphere, caught at one moment:   python assets/make_logo.py"""
-import sys
+"""The logo is the robot of web/robot.js, looking straight ahead:   python assets/make_logo.py
+Needs playwright with its Chromium, on the developer's computer only."""
+import base64
+import io
 from pathlib import Path
 
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+with sync_playwright() as p:
+    page = p.chromium.launch().new_page()
+    page.goto((HERE / "logo.html").as_uri())
 
-from PIL import Image  # noqa: E402
+    def robot(size: int, fill: float) -> Image.Image:
+        """Drawn bigger, then scaled down. `fill`: how much of the picture the head takes."""
+        big = max(size * 2, 512)
+        url = page.evaluate("([n, f]) => { HUD.still(c, n, f); return c.toDataURL() }", [big, fill])
+        return Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).resize((size, size), Image.LANCZOS)
 
-from core.orb import Orb  # noqa: E402
-
-
-def sphere(size: int, fill: float, power: float) -> Image.Image:
-    """Drawn bigger, then scaled down. `fill`: how much of the picture the sphere takes."""
-    big = max(size * 2, 256)
-    orb = Orb(big, big / 2 * fill)
-    orb.t = 8.3
-    return orb.draw(.01, .28, (70, 150, 255), 1, power).resize((size, size), Image.LANCZOS)
-
-
-logo = sphere(640, .86, 1.15)
+    logo = robot(640, .96)
+    small = [robot(n, .99) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
 logo.save(HERE / "roboo.png", optimize=True)
 for other in ("web", "docs"):
     logo.save(HERE.parent / other / "logo.png", optimize=True)
-small = [sphere(n, .97 if n < 64 else .92, 1.6 if n < 64 else 1.25) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
 small[-1].save(HERE / "icon.ico", sizes=[i.size for i in small], append_images=small[:-1])
