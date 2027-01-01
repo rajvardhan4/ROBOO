@@ -455,8 +455,8 @@ class Assistant:
         fallback in use."""
         now = time.time()
         alive = lambda m: m and self._dead.get(m, 0) < now
-        needs_list = self.cfg.get("model") in ("auto", "gemini-flash-latest") \
-            or self.cfg.get("mode") == "superfast"
+        needs_list = self.cfg.get("model") in ("auto", "gemini-flash-latest") or (
+            self.cfg.get("mode") == "superfast" and self.cfg.get("provider") != "nvidia")
         # Gemini's lists are known; only Claude's newest Haiku has to be looked up first.
         gemini = self.cfg.get("provider") == "gemini"
         want = providers.pick_model(self.cfg, self._catalog_models(not gemini) if needs_list else [], alive)
@@ -504,7 +504,7 @@ class Assistant:
             tools.ctx.private = False
             self.session = providers.make_session(
                 {**self.cfg, "model": model, "_think": md["think"], "_effort": md["effort"],
-                 "_others": self._others, "_failed": self._failed},
+                 "_others": self._others, "_failed": self._failed, "_models": self._catalog_models},
                 system_prompt(self.cfg, self.unfinished), tools.schemas())
             self.session._mode = md["label"]
             self.emit("model", {"model": model, "mode": self.cfg.get("mode", "fast")})
@@ -1092,7 +1092,7 @@ class Assistant:
         except Cancelled:
             return
         except providers.ProviderError as e:
-            reply = f"AI provider error: {e}"
+            reply = str(e) if str(e).startswith("NVIDIA ki limit") else f"AI provider error: {e}"
         except Exception as e:
             reply = f"Kuch gadbad ho gayi: {e}"
         if self.may_begin(turn):
@@ -1339,7 +1339,10 @@ class Api:
         if test:
             try:
                 needs_list = cand["model"] == "auto"
-                model = providers.pick_model(cand, providers.list_models(cand) if needs_list else [])
+                known = providers.list_models(cand) if needs_list else []
+                if needs_list and cand["provider"] == "nvidia":
+                    cand["model"] = providers.choose(cand, known)        # kept, and shown in the settings
+                model = providers.pick_model(cand, known)
                 s = providers.make_session({**cand, "model": model}, "Reply with the single word OK.", [])
                 s.run("ping", lambda *_: "", lambda *_: None, max_steps=1)
             except Exception as e:

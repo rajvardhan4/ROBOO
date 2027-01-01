@@ -5,7 +5,7 @@ Three wire protocols cover every provider people actually use:
 
   anthropic  - Claude, through the official `anthropic` SDK
   gemini     - Google Gemini, native generateContent REST
-  openai     - the OpenAI chat-completions shape, which OpenAI, Groq,
+  openai     - the OpenAI chat-completions shape, which OpenAI, Groq, NVIDIA,
                OpenRouter, DeepSeek, Mistral, xAI, Together, Ollama and
                LM Studio all speak
 
@@ -49,6 +49,8 @@ PRESETS: dict[str, dict] = {
     "together":   {"label": "Together AI", "kind": "openai",
                    "base": "https://api.together.xyz/v1",
                    "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo"},
+    "nvidia":     {"label": "NVIDIA", "kind": "openai",
+                   "base": "https://integrate.api.nvidia.com/v1", "model": "auto"},      # auto = see choose()
     "ollama":     {"label": "Ollama (local)", "kind": "openai",
                    "base": "http://localhost:11434/v1", "model": "llama3.2"},
     "lmstudio":   {"label": "LM Studio (local)", "kind": "openai",
@@ -97,9 +99,29 @@ def fallback_models(cfg: dict, available: list[str]) -> list[str]:
         rank = lambda m: (0 if "lite" in m else 1 if "flash" in m else 2, "preview" in m, -ver(m))
     elif kind == "anthropic":
         rank = lambda m: (0 if "sonnet" in m else 1 if "haiku" in m else 2, m)
+    elif cfg.get("provider") == "nvidia":
+        return [m for m in nvidia_models(available) if m != cur][:6]
     else:
         return []          # arbitrary OpenAI-compatible catalogues: don't guess
     return sorted(cands, key=rank)[:6]
+
+
+# NVIDIA lists everything it hosts: also what only embeds, ranks, filters, draws, translates or judges.
+_NO_CHAT = re.compile(r"embed|rerank|retriev|guard|safety|nemoguard|topic-control|clip|image|video|audio|diffusion|flux|"
+                      r"detector|gliner|translat|riva|asr|tts|whisper|parakeet|canary|ocr|parse|reward|calibration|"
+                      r"decision|decider|cosmos|starcoder|code-?gen|bge|arctic", re.I)
+
+
+def nvidia_models(available: list[str]) -> list[str]:
+    """Those one can talk to, the quickest kind first. Only the names are known: choose() really tries them."""
+    def rank(m: str):
+        n = m.lower()
+        size = re.search(r"(\d+)b(?![a-z0-9])", n)
+        active = re.search(r"-a(\d+)b", n)           # a mixture of experts is as fast as its active part
+        big = int((active or size)[1]) if active or size else 0
+        return (bool(re.search(r"reasoning|thinking|-pro\b|preview|ultra", n)), big > 40,
+                not re.search(r"lightning|flash|turbo|nemotron", n), "gemma-3" in n, big, n)
+    return sorted((m for m in available if not _NO_CHAT.search(m)), key=rank)
 
 
 def detect_provider(key: str) -> str:
@@ -113,6 +135,8 @@ def detect_provider(key: str) -> str:
         return "groq"
     if k.startswith("sk-or-"):
         return "openrouter"
+    if k.startswith("nvapi-"):
+        return "nvidia"
     if k.startswith("xai-"):
         return "xai"
     if k.startswith("sk-"):
@@ -139,6 +163,8 @@ def _http_error(r: requests.Response) -> ProviderError:
             403: "Is key ko permission nahi hai.",
             404: "Model ya endpoint nahi mila.",
             429: "Quota / rate limit khatam - thodi der baad try karo."}.get(r.status_code, "")
+    if r.status_code == 429 and "nvidia.com" in str(r.url):
+        return ProviderError("NVIDIA ki limit abhi poori ho gayi hai. Ek minute ruk kar phir bolo.", 429)
     e = ProviderError(f"HTTP {r.status_code}: {str(msg)[:300]} {hint}".strip(), r.status_code)
     e.daily = r.status_code == 429 and "PerDay" in r.text
     return e
@@ -317,7 +343,43 @@ def list_models(cfg: dict) -> list[str]:
     r = _http.get(f"{base}/models", headers=headers, timeout=20)
     if not r.ok:
         raise _http_error(r)
-    return sorted(m.get("id", "") for m in r.json().get("data", []) if m.get("id"))
+    out = sorted(m.get("id", "") for m in r.json().get("data", []) if m.get("id"))
+    return nvidia_models(out) if cfg.get("provider") == "nvidia" else out
+
+
+_TRY = {"name": "open_app", "description": "Open an app on this computer.",
+        "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}
+
+
+def choose(cfg: dict, available: list[str], most: int = 7, limit: float = 15) -> str:
+    """NVIDIA: the model that is quickest to really call a tool, found out by asking the likely ones at once.
+    A catalogue changes and does not say who can; names alone would be a guess."""
+    out: queue.Queue = queue.Queue()
+
+    def ask(m: str) -> None:
+        began, hit = time.time(), []
+        try:
+            s = OpenAISession({**cfg, "model": m}, "You control a computer through tools.", [_TRY])
+            s._post([*s.messages, {"role": "user", "content": "Chrome kholo"}], on_tool=hit.append)
+            args = json.loads(hit[0]["function"]["arguments"]) if hit and s._tools_ok else {}
+            out.put((m, time.time() - began, None if "chrome" in str(args.get("name", "")).lower() else "no tool call"))
+        except Exception as e:                   # whatever is wrong with this one, another may do
+            out.put((m, time.time() - began, e))
+
+    tries, problem, end = available[:most], None, time.time() + limit
+    for m in tries:
+        threading.Thread(target=ask, args=(m,), daemon=True).start()
+    for _ in tries:
+        try:
+            m, took, e = out.get(timeout=max(.01, end - time.time()))
+        except queue.Empty:
+            break
+        print(f"[AI] tried {m}: {took:.1f} s {e or 'ok'}", flush=True)
+        if e is None:
+            return m                             # the first right answer is the quickest one
+        if isinstance(e, ProviderError) and (problem is None or e.status in (401, 403, 429)):
+            problem = e
+    raise problem or ProviderError("NVIDIA ka koi model abhi jawab nahi de raha. Thodi der baad try karo.", 503)
 
 
 # ── sessions ──────────────────────────────────────────────────────────────────
@@ -563,6 +625,10 @@ class GeminiSession(Session):
         return "".join(p.get("text", "") for p in content.get("parts", []))
 
 
+_SEES = re.compile(r"-vl\b|vision|omni|qwen4|minimax-m3|inkling-2|gemma-3-(4|12|27)b|step-5", re.I)      # can look at a picture
+_no_effort: set[str] = set()                     # models that do not take reasoning_effort
+
+
 class OpenAISession(Session):
     def __init__(self, cfg, system, tools):
         super().__init__(cfg, system, tools)
@@ -583,7 +649,14 @@ class OpenAISession(Session):
         body = {"model": self.model, "messages": messages, "stream": True}
         if tools and self._tools_ok and self._tools:
             body["tools"] = self._tools
-        r = _post_retry(self.url, self.headers, body)
+        # Nemotron and others think first and may then have no words left for the answer.
+        plain = self.cfg.get("provider") == "nvidia" and self.model not in _no_effort
+        r = _post_retry(self.url, self.headers, {**body, "reasoning_effort": "none"} if plain else body)
+        if plain and r.status_code == 400:
+            again = _post_retry(self.url, self.headers, body)
+            if again.ok or "reasoning_effort" in r.text:
+                _no_effort.add(self.model)       # that was the reason: never send it again
+            r = again
         if not r.ok and "tools" in body and r.status_code == 400 and "tool" in r.text.lower():
             # Model without function calling: carry on as a plain chat model.
             self._tools_ok = False
@@ -650,6 +723,12 @@ class OpenAISession(Session):
         return said + "Bahut saare steps ho gaye, yahin rok raha hoon."
 
     def vision(self, image_b64, prompt):
+        if self.cfg.get("provider") == "nvidia" and not _SEES.search(self.model):
+            other = next((m for m in self.cfg.get("_models", list)() if _SEES.search(m)), None)
+            if other:                            # this one only reads: another one looks at the picture
+                s = copy.copy(self)
+                s.model = other
+                return s.vision(image_b64, prompt)
         msg = self._post([{"role": "user", "content": [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}}]}],
@@ -692,6 +771,8 @@ def pick_model(cfg: dict, available: list[str], usable: Callable[[str], bool] = 
     if kind == "gemini" and chosen in ("auto", "gemini-flash-latest"):
         tier = [m for m in mode(cfg)["gemini"] if m in available or not available]
         return next((m for m in tier if usable(m)), MODES["superfast"]["gemini"][0])
+    if cfg.get("provider") == "nvidia" and chosen == "auto":
+        return next((m for m in available if usable(m)), chosen)
     if kind == "anthropic" and cfg.get("mode") == "superfast":
         haiku = [m for m in available if re.fullmatch(r"claude-haiku-\d+-\d+(-\d{8})?", m) and usable(m)]
         ver = lambda m: [int(x) for x in re.findall(r"\d+", m)[:2]]

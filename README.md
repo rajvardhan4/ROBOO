@@ -47,6 +47,7 @@ macOS 14 or newer, Apple Silicon or Intel. Download it from the [releases](https
 | Google Gemini | `AIza...` / `AQ....` | native Gemini REST |
 | OpenAI | `sk-...` | OpenAI chat completions |
 | Groq | `gsk_...` | OpenAI-compatible |
+| NVIDIA | `nvapi-...` | OpenAI-compatible. Model `auto` tries the likely models once and keeps the quickest one that really calls a tool |
 | OpenRouter | `sk-or-...` | OpenAI-compatible (hundreds of models) |
 | DeepSeek, Mistral, xAI, Together | — | OpenAI-compatible |
 | Ollama / LM Studio | no key | local models, OpenAI-compatible |

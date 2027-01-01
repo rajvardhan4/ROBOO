@@ -21,7 +21,7 @@ const MOCK = {
   },
   async set_mode(m) { this._cfg.mode = m; return { ok: true, message: m + " mode on." };
   },
-  async detect_provider(k) { return k.startsWith("sk-ant-") ? "anthropic" : k.startsWith("AIza") ? "gemini" : k.startsWith("sk-") ? "openai" : ""; },
+  async detect_provider(k) { return k.startsWith("sk-ant-") ? "anthropic" : k.startsWith("AIza") ? "gemini" : k.startsWith("nvapi-") ? "nvidia" : k.startsWith("sk-") ? "openai" : ""; },
   async fetch_models() { return { ok: true, models: ["model-a", "model-b"] }; },
   async save_setup(v) { await sleep(1200); Object.assign(this._cfg, v); return { ok: true, state: await this.get_state() }; },
   async save_prefs(v) { Object.assign(this._cfg, v); return this.get_state(); },
@@ -626,7 +626,7 @@ const NX = {
     btn.textContent = "Scan";
     const msg = $("setupMsg");
     if (r.ok) {
-      if ($("fProvider").value === "gemini") r.models.unshift("auto");
+      if (["gemini", "nvidia"].includes($("fProvider").value)) r.models.unshift("auto");
       $("modelList").innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join("");
       msg.className = "setup-msg ok"; msg.textContent = `${r.models.length} models found — click the Model box to pick one.`;
     } else if (!quiet) { msg.className = "setup-msg"; msg.textContent = r.error; }

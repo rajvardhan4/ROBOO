@@ -1491,6 +1491,73 @@ class Streams(unittest.TestCase):
         with mock.patch.dict(providers._pace, {"a": (9, now - 400)}, clear=True):      # long ago: try it again
             self.assertEqual(providers.fastest_first(["a", "b"]), ["a", "b"])
 
+    def _nvidia(self, answer, model="nvidia/nemotron-3.5-lightning-30b-a3b", job=None):
+        """answer(body) -> (status, chunks or error text). Returns (result, the bodies sent)."""
+        sent = []
+        def post(url, json, **k):
+            sent.append(json)
+            status, what = answer(json)
+            r = self._reply(*(what if status == 200 else []))
+            r.ok, r.status_code, r.url = status == 200, status, url
+            r.text = "" if status == 200 else what
+            r.json.return_value = {"error": {"message": r.text}}
+            return r
+        cfg = {"provider": "nvidia", "model": model, "api_key": "nvapi-x"}
+        with mock.patch.object(providers._http, "post", post):
+            job = job or (lambda c: providers.make_session(c, "sys", tools.schemas()).run("hi", lambda n, a: "ok", None))
+            return job(cfg), sent
+
+    def test_nvidia_answers_instead_of_only_thinking(self):
+        text = [{"choices": [{"delta": {"content": "Haan."}}]}]
+        with mock.patch.object(providers, "_no_effort", set()):
+            out, sent = self._nvidia(lambda b: (200, text))
+            self.assertEqual((out, [b["reasoning_effort"] for b in sent]), ("Haan.", ["none"]))
+            picky = lambda b: (400, "reasoning_effort is not supported") if "reasoning_effort" in b else (200, text)
+            self.assertEqual([("reasoning_effort" in b) for b in self._nvidia(picky, "qwen/x")[1]], [True, False])
+            self.assertEqual([("reasoning_effort" in b) for b in self._nvidia(picky, "qwen/x")[1]], [False])     # remembered
+            self.assertEqual(len(self._nvidia(lambda b: (200, text))[1]), 1)           # the other model is not affected
+            with self.assertRaises(providers.ProviderError):                           # a 400 for another reason
+                self._nvidia(lambda b: (400, "context too long"), "a/b")
+            self.assertNotIn("a/b", providers._no_effort)
+        self.assertEqual(providers.detect_provider("nvapi-abc"), "nvidia")
+
+    def test_nvidia_limit_is_said_plainly(self):
+        with self.assertRaises(providers.ProviderError) as e:
+            self._nvidia(lambda b: (429, "Too Many Requests"))
+        self.assertEqual((e.exception.status, str(e.exception)), (429, "NVIDIA ki limit abhi poori ho gayi hai. Ek minute ruk kar phir bolo."))
+
+    def test_nvidia_list_has_only_models_to_talk_to(self):
+        every = ["nvidia/nemotron-3.5-embed-1b", "nvidia/llama-3.1-nemotron-safety-guard-8b-v3", "nvidia/nvclip", "x/rerank-2", "y/flux-image",
+                 "nvidia/nemotron-3.5-decision-8b", "moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3-ultra-550b-a55b", "google/gemma-3-4b-it",
+                 "nvidia/nemotron-3.5-lightning-30b-a3b", "z-ai/glm-5.3-flash", "nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1"]
+        with mock.patch.object(providers._http, "get") as get:
+            get.return_value.json.return_value = {"data": [{"id": m} for m in every]}
+            got = providers.list_models({"provider": "nvidia", "api_key": "k"})
+        self.assertEqual(set(got), {"moonshotai/kimi-k3.1-pro", "nvidia/nemotron-3-ultra-550b-a55b", "google/gemma-3-4b-it",
+                                    "nvidia/nemotron-3.5-lightning-30b-a3b", "z-ai/glm-5.3-flash"})
+        self.assertEqual(set(got[:2]), {"nvidia/nemotron-3.5-lightning-30b-a3b", "z-ai/glm-5.3-flash"})
+        self.assertEqual(providers.fallback_models({"provider": "nvidia", "model": got[0]}, got)[0], got[1])
+
+    def test_nvidia_model_is_chosen_by_trying(self):
+        call = lambda args: [{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "1", "function": {"name": "open_app", "arguments": args}}]}}]}]
+        def answer(b):
+            if b["model"] == "only-talks":
+                return 200, [{"choices": [{"delta": {"content": "Sure!"}}]}]
+            if b["model"] == "gone":
+                return 404, "not found"
+            time.sleep(.4 if b["model"] == "slow" else .1)
+            return 200, call('{"name": "Chrome"}')
+        pick = lambda have: self._nvidia(answer, job=lambda c: providers.choose(c, have))[0]
+        self.assertEqual(pick(["only-talks", "slow", "gone", "quick"]), "quick")
+        with self.assertRaises(providers.ProviderError):
+            pick(["only-talks", "gone"])
+
+    def test_nvidia_pictures_go_to_a_model_that_sees(self):
+        text = [{"choices": [{"delta": {"content": "Ek button."}}]}]
+        look = lambda c: providers.make_session({**c, "_models": lambda: ["a/text-1b", "nvidia/super-vl-120b"]}, "s", []).vision("x", "kya hai?")
+        out, sent = self._nvidia(lambda b: (200, text), job=look)
+        self.assertEqual((out, [b["model"] for b in sent]), ("Ek button.", ["nvidia/super-vl-120b"]))
+
     def test_gemini(self):
         c = lambda *p: {"candidates": [{"content": {"parts": list(p)}}]}
         out, said, ran, s = self._run(
