@@ -722,26 +722,42 @@ class OpenAISession(Session):
             on_text("\n")
         return said + "Bahut saare steps ho gaye, yahin rok raha hoon."
 
+    LOOK = (6, 15)                               # seconds: ask others too after the first, give up after the second
+
     def vision(self, image_b64, prompt):
-        if self.cfg.get("provider") == "nvidia" and not _SEES.search(self.model):
-            other = next((m for m in self.cfg.get("_models", list)() if _SEES.search(m)), None)
-            if other:                            # this one only reads: another one looks at the picture
-                s = copy.copy(self)
-                s.model = other
-                return s.vision(image_b64, prompt)
-        try:
+        if self.cfg.get("provider") != "nvidia":
             return self._look(image_b64, prompt)
-        except ProviderError as e:
-            if self.cfg.get("provider") != "nvidia" or not e.transient:
-                raise
-            for other in [m for m in self.cfg.get("_models", list)() if _SEES.search(m) and m != self.model][:2]:
-                s = copy.copy(self)
-                s.model = other
+        sees = [m for m in self.cfg.get("_models", list)() if _SEES.search(m) and m != self.model][:2]
+        mine = [self.model] if _SEES.search(self.model) or not sees else []      # this one may only read: others look then
+        out, end, waiting = queue.Queue(), time.time() + self.LOOK[1], 0
+
+        def ask(m):
+            s = copy.copy(self)
+            s.model = m
+            try:
+                out.put((s._look(image_b64, prompt), None))
+            except Exception as e:
+                out.put(("", e))
+        error = ProviderError("NVIDIA ne tasveer ka jawab time par nahi diya.")
+        for group, until in ((mine, time.time() + self.LOOK[0]), (sees, end)):
+            for m in group:
+                threading.Thread(target=ask, args=(m,), daemon=True).start()
+                waiting += 1
+            while waiting and time.time() < until:
                 try:
-                    return s._look(image_b64, prompt)
-                except ProviderError:
-                    continue
-            raise
+                    text, e = out.get(timeout=max(.01, until - time.time()))
+                except queue.Empty:
+                    break
+                waiting -= 1
+                if text:
+                    return text
+                if "safety screening" in str(e):     # their service for pictures is down, for every model
+                    raise ProviderError("NVIDIA abhi tasveerein nahi padh raha (unki service band hai). "
+                                        "Naam wale buttons, links aur boxes phir bhi chalte hain.")
+                error = e or error
+                if isinstance(e, ProviderError) and not e.transient:
+                    raise e
+        raise error
 
     def _look(self, image_b64, prompt):
         msg = self._post([{"role": "user", "content": [

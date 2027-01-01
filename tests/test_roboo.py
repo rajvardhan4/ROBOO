@@ -1858,6 +1858,30 @@ class Turns(unittest.TestCase):
                 self.assertFalse(memory.concerned(text, name), text)
             self.assertTrue(memory.concerned("whatsapp kholo", "open_app"))
 
+    def test_a_picture_never_keeps_it_waiting(self):
+        def session(answers):
+            def look(me, b64, prompt):
+                wait, what = answers[me.model]
+                time.sleep(wait)
+                if isinstance(what, Exception):
+                    raise what
+                return what
+            s = providers.OpenAISession({"provider": "nvidia", "model": "a-vl", "api_key": "k", "_models": lambda: list(answers)}, "", [])
+            s.LOOK = (.2, .6)
+            return s, mock.patch.object(providers.OpenAISession, "_look", look)
+        busy = providers.ProviderError("HTTP 503: busy", 503)
+        for answers, want in (({"a-vl": (0, "one")}, "one"), ({"a-vl": (0, busy), "b-vl": (0, "two")}, "two"), ({"a-vl": (9, "late"), "b-vl": (0, "two")}, "two")):
+            s, patch = session(answers)
+            with patch:
+                self.assertEqual(s.vision("", ""), want)
+        down = providers.ProviderError("HTTP 503: content safety screening is temporarily unavailable", 503)
+        for answers, longest in (({"a-vl": (0, down), "b-vl": (9, "")}, .2), ({"a-vl": (9, ""), "b-vl": (9, "")}, 1)):
+            s, patch = session(answers)
+            t0 = time.time()
+            with patch, self.assertRaises(providers.ProviderError):
+                s.vision("", "")
+            self.assertLess(time.time() - t0, longest)
+
     def test_hinglish_is_said_by_a_hindi_voice(self):
         for t in ("Sir, maine Claude saamne la diya.", "Ho gaya.", "Delhi.", "Good morning Sir, welcome! Aaj kya karna hai, bataiye."):
             self.assertFalse(hindi.sounds_english(t), t)
