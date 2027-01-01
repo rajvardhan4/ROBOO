@@ -24,6 +24,8 @@ from typing import Callable
 
 import numpy as np
 
+from core import eleven
+
 VOICES = [
     ("en-IN-PrabhatNeural", "Prabhat - English (India), male"),
     ("en-IN-NeerjaNeural", "Neerja - English (India), female"),
@@ -70,7 +72,7 @@ def split_sentences(text: str, max_parts: int = 4) -> list[str]:
 HINDI = re.compile(r"[\u0900-\u097F]")
 _FEMALE = ("en-IN-NeerjaNeural", "en-US-JennyNeural", "en-GB-SoniaNeural", "en-US-AvaNeural")
 # Said all the time: voiced once in advance, so they play without any wait.
-COMMON = ("Ho gaya.", "Haan, ho gaya.", "Haan.", "Theek hai.", "Yaad rakh liya.", "Ek second.")
+COMMON = ("Haan.", "Theek hai.", "Yaad rakh liya.", "Ek second.", "Theek hai, rok diya.")
 
 
 _SISTER = {"en-IN-PrabhatNeural": "hi-IN-MadhurNeural", "hi-IN-MadhurNeural": "en-IN-PrabhatNeural",
@@ -232,6 +234,9 @@ def synthesize(text: str, voice: str, hinglish: bool = False) -> str | None:
     text = clean_for_speech(text)
     if not text:
         return None
+    own = eleven.say(text, hinglish or bool(HINDI.search(text)), is_female(voice)) if eleven.ready() else None
+    if own:
+        return base64.b64encode(own).decode()
     try:
         return base64.b64encode(_get_speaker().say(text, _neural(text, voice, hinglish))).decode()
     except Exception as e:
@@ -241,6 +246,8 @@ def synthesize(text: str, voice: str, hinglish: bool = False) -> str | None:
 
 def warm_voice(voice: str, common: bool = False, hinglish: bool = False) -> None:
     """Have the connection ready before the first word is needed. Returns at once."""
+    if eleven.ready():
+        return                                   # nothing to open, and every word costs the user
     sp = _get_speaker()
     if not common and time.time() - sp.used < 8:
         return

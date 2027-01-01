@@ -110,13 +110,13 @@ input, select { font-family: var(--font-b); }
 }
 .brand { display: flex; align-items: center; gap: 12px; }
 .emblem { position: relative; width: 50px; height: 50px; }
-.emblem img { width: 100%; height: 100%; display: block; animation: logoGlow 4s ease-in-out infinite; }
-@keyframes logoGlow { 0%, 100% { filter: brightness(1.55) drop-shadow(0 0 4px rgba(255, 190, 90, .8)); } 50% { filter: brightness(1.85) drop-shadow(0 0 9px rgba(120, 190, 255, 1)); } }
+.emblem img { width: 100%; height: 100%; display: block; transform: scale(1.1); animation: logoGlow 4s ease-in-out infinite; }
+@keyframes logoGlow { 0%, 100% { filter: brightness(1.1) drop-shadow(0 0 3px rgba(90, 170, 255, .7)); } 50% { filter: brightness(1.3) drop-shadow(0 0 8px rgba(190, 130, 255, .9)); } }
 .emblem i {
   position: absolute; inset: -4px; border-radius: 50%; border: 1.5px dashed var(--c-dim);
   animation: spin 12s linear infinite;
 }
-.boot-logo { width: 170px; height: 170px; margin-bottom: 10px; filter: drop-shadow(0 0 26px rgba(255, 180, 80, .55)); animation: logoIn 1.2s cubic-bezier(.2,.9,.2,1) both; }
+.boot-logo { width: 170px; height: 170px; margin-bottom: 10px; filter: drop-shadow(0 0 26px rgba(90, 150, 255, .55)); animation: logoIn 1.2s cubic-bezier(.2,.9,.2,1) both; }
 @keyframes logoIn { from { opacity: 0; transform: scale(.3) rotate(-90deg); filter: brightness(3) blur(6px); } to { opacity: 1; transform: none; } }
 #brandName { font-family: var(--font-h); font-weight: 900; font-size: 24px; letter-spacing: 7px; color: var(--c); text-shadow: var(--glow); }
 .brand-sub { font-family: var(--font-m); font-size: 10.5px; letter-spacing: 2px; color: var(--c-dim); }
@@ -342,6 +342,7 @@ input, select { font-family: var(--font-b); }
 .task.warn { border-left-color: rgb(var(--bad)); }
 .task.warn .ic { border: none; animation: none; background: rgb(var(--bad)); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .task .nm { color: #e8feff; letter-spacing: 1px; text-transform: uppercase; }
+.task .nm.say { letter-spacing: .3px; text-transform: none; }
 .task .dt { grid-column: 2 / 4; color: var(--c-dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task .ms { color: var(--c-dim); font-size: 10px; }
 
@@ -452,6 +453,16 @@ input, select { font-family: var(--font-b); }
 }
 .gender button:hover { color: var(--c); border-color: var(--c-dim); }
 .gender button.sel { color: var(--bg); background: var(--c); border-color: var(--c); box-shadow: var(--glow); font-weight: 800; }
+.eleven .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+.eleven .slot { display: grid; grid-template-columns: 86px 1fr auto; gap: 8px; align-items: center; font-size: 10px; letter-spacing: 1px; }
+.eleven .slot select { min-width: 0; }
+.eleven .hint { font-size: 11px; letter-spacing: .3px; color: var(--c-dim); text-transform: none; line-height: 1.5; }
+.eleven .hint.bad { color: #ff8a7a; } .eleven .hint.ok { color: #63f0b4; }
+.eleven details { display: none; } .eleven.on details { display: block; }
+.eleven summary { cursor: pointer; font-size: 10.5px; color: var(--c); padding: 4px 0; }
+.eleven details > * + * { margin-top: 8px; }
+.eleven #eOff { display: none; } .eleven.on #eOff { display: block; }
+.eleven input[type=file] { font-size: 11px; }
 .themes { display: flex; gap: 10px; flex-direction: row; }
 .themes button { width: 40px; height: 28px; border: 1px solid rgba(255,255,255,.2); transition: .2s; clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px); }
 .themes button.sel { outline: 2px solid #fff; transform: scale(1.12); }

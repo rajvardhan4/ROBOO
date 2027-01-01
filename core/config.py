@@ -43,10 +43,13 @@ DEFAULTS: dict = {
     "theme": "cyan",
     "voice_enabled": True,     # speak replies aloud
     "auto_listen": False,      # keep the mic open between turns
+    "eleven_key": "",          # ElevenLabs, optional: real human voices (core/eleven.py)
+    "eleven_voices": {},       # {"hi_m": {"id", "name"}, "hi_f", "en_m", "en_f"}
     "dock": "bottom-right",    # where the small window sits (dock.SPOTS, or "x,y")
     "mode": "fast",            # low | medium | fast | superfast  (see providers.MODES)
 }
 
+SECRET = ("api_key", "eleven_key")               # encrypted in the file, never sent to the page
 _lock = threading.RLock()
 
 
@@ -66,19 +69,21 @@ def load() -> dict:
             data = {}
         out = dict(DEFAULTS)
         out.update({k: v for k, v in data.items() if k in DEFAULTS})
-        if data.get("api_key_enc"):
-            out["api_key"] = secret.unprotect(data["api_key_enc"])
-        elif out["api_key"] and secret.AVAILABLE:
+        for k in SECRET:
+            if data.get(k + "_enc"):
+                out[k] = secret.unprotect(data[k + "_enc"])
+        if any(data.get(k) for k in SECRET) and secret.AVAILABLE:
             _write(out)                      # older versions saved the key as plain text
         return out
 
 
 def _write(cfg: dict) -> None:
     data = dict(cfg)
-    enc = secret.protect(cfg.get("api_key", ""))
-    if enc:
-        data.pop("api_key")
-        data["api_key_enc"] = enc
+    for k in SECRET:
+        enc = secret.protect(cfg.get(k, ""))
+        if enc:
+            data.pop(k)
+            data[k + "_enc"] = enc
     write_json(CONFIG_FILE, data)
 
 

@@ -5,8 +5,8 @@ instant()     - everyday commands ("chrome kholo", "volume 50", "next song",
                 "incognito kholo") are recognised locally and run straight away:
                 no AI round trip at all. Anything not clearly matched goes to
                 the AI as before, so this can only make simple things faster.
-quick_reply() - after the AI picks a simple action tool, the spoken "done" is
-                written here instead of asking the AI a second time.
+over(), parts() - whether everything asked for is done, so that the AI need not be asked
+                a second time. What was done is then said by core/tell.py.
 """
 from __future__ import annotations
 
@@ -42,14 +42,12 @@ def over(name: str, args: dict, out: str) -> bool:
 
 
 def aloud(cfg: dict, name: str, args: dict) -> str | None:
-    """What the user cannot see on the screen is confirmed in two words."""
+    """What needs its own words instead of a report of what was done."""
     hi = _hinglish(cfg)
     if name == "remember":
         return "Yaad rakh liya." if hi else "Got it."
-    if name == "set_reminder":
-        return "Theek hai." if hi else "Okay."
     if name == "power" and args.get("action") in ("shutdown", "restart"):
-        return quick_reply(cfg, name, args, "")
+        return "15 second mein band ho raha hai, rokna ho to ruko bolo." if hi else "In 15 seconds. Say stop to cancel."
     return None
 
 
@@ -60,61 +58,6 @@ def _plain(text: str) -> str:
 
 def _hinglish(cfg: dict) -> bool:
     return not str(cfg.get("language", "")).startswith(("en-US", "en-GB"))
-
-
-def quick_reply(cfg: dict, name: str, args: dict, out: str) -> str | None:
-    if failed(out):
-        return None                       # let the AI explain what went wrong
-    hi = _hinglish(cfg)
-    if name == "open_app":
-        return "Khol diya." if hi else "It's open."
-    if name == "open_url":
-        if args.get("private"):
-            return "Incognito window khol di." if hi else "Opened a private window."
-        return "Khol diya." if hi else "It's open."
-    if name == "play_youtube":
-        return "Chala diya." if hi else "Playing."
-    if name == "set_volume":
-        if args.get("mute") is True:
-            return "Mute kar diya." if hi else "Muted."
-        if args.get("mute") is False:
-            return "Unmute kar diya." if hi else "Unmuted."
-        m = re.search(r"(\d+)%", out)
-        if m and (args.get("level") is not None or args.get("change") is not None):
-            lv = int(m.group(1))                # what it really is now
-            return f"Volume {lv}."
-        return None                       # a volume *reading* needs real phrasing
-    if name == "media_control":
-        a = args.get("action", "")
-        hi_map = {"play_pause": "Ho gaya.", "next": "Agla gaana.", "previous": "Pichla gaana.",
-                  "stop": "Band kar diya."}
-        en_map = {"play_pause": "Done.", "next": "Next track.", "previous": "Previous track.",
-                  "stop": "Stopped."}
-        return (hi_map if hi else en_map).get(a)
-    if name == "set_brightness":
-        lv = int(float(args.get("level", 0)))
-        return f"Brightness {lv} percent kar di." if hi else f"Brightness set to {lv} percent."
-    if name == "power" and args.get("action") == "lock":
-        return "PC lock kar diya." if hi else "Locked."
-    if name == "power" and args.get("action") in ("shutdown", "restart"):
-        return "15 second mein band ho raha hai, rokna ho to ruko bolo." if hi else "In 15 seconds. Say stop to cancel."
-    if name == "manage_files" and args.get("action") != "undo" and hi:
-        m = re.match(r"(Moved to the (?:Recycle Bin|Trash):|Moved|Copied|Renamed|Made the folder) ?(.*)", out)
-        if not m:
-            return None                       # a question or a problem: the AI should say it
-        return {"Moved to the Recycle Bin:": "Recycle Bin mein daal di.", "Moved to the Trash:": "Trash mein daal di.", "Moved": "Move kar di.",
-                "Copied": "Copy kar di.", "Renamed": "Naam badal diya.", "Made the folder": "Folder bana diya."}[m.group(1)]
-    if name == "close_app":
-        return "Band kar diya." if hi else "Closed."
-    if name == "move_yourself":
-        return "Ho gaya." if hi else "Done."
-    if name == "click":
-        if "Nothing visible changed" in out:
-            return None                       # not finished: the AI should look again
-        return "Ho gaya." if hi else "Done."
-    if name in ("type_text", "press_keys", "scroll", "window", "drag", "quit_yourself"):
-        return "Ho gaya." if hi else "Done."
-    return None
 
 
 _ABOUT_SCREEN = re.compile(r"\b(screen|page|yahan|yahaan|ye|yeh|is|isme|ismein|usme|usmein|wala|wali|wale|button|link|tab|icon|box|menu|slider|"
@@ -137,6 +80,12 @@ def only_asks(text: str) -> bool:
     """A question about the screen: what the picture shows is the answer."""
     t = _plain(text)
     return bool(_ASKS.search(t)) and not _ACTS.search(t)
+
+
+def wants_action(text: str) -> bool:
+    """Asks to have something done on the computer, and is no question."""
+    t = _plain(text)
+    return bool(_ACTS.search(t)) and not re.search(r"\?|\b(kya|kyun|kyon|kaise|kab|tha|thi|what|why|how|did)\b", t)
 
 
 _QUIT = re.compile(r"(?:(?:khud ko|apne aap ko|apne ko|roboo ko|roboo|tum|tu|aap|app ko|ko) )*(?:(?:band|bandh|off|close|exit|quit|shut down|shutdown|"

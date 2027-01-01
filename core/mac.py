@@ -310,6 +310,7 @@ def _text(v) -> str:
     return re.sub(r"\s+", " ", v).strip() if isinstance(v, str) else ""
 
 
+_BROWSERS = ("chrome", "msedge", "brave", "opera", "vivaldi", "safari", "firefox")
 _asked: set = set()                              # (window, title) whose page was given time to describe itself
 
 
@@ -318,7 +319,7 @@ def items(h) -> list[tuple]:
     out, empty_page = _read(h)
     if empty_page and (h, title(h)) not in _asked:
         _asked.add((h, title(h)))
-        end = time.time() + 2                    # a browser begins with that only when it is first asked
+        end = time.time() + 4                    # a browser begins with that only when it is first asked
         while empty_page and time.time() < end:
             time.sleep(.1)
             out, empty_page = _read(h)
@@ -381,7 +382,8 @@ def _read(h) -> tuple[list[tuple], bool]:
     bar = _get(app, "AXMenuBar")
     if bar is not None:
         walk(bar, (0, 0, 100000, 100000), False, 0)
-    return out, pages[0] > pages[1]
+    # Before it is asked for the first time, a browser shows no page at all, or an empty one.
+    return out, pages[0] > pages[1] or (not pages[0] and process_of(pid) in _BROWSERS)
 
 
 def _focused():

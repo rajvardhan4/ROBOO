@@ -77,7 +77,9 @@ class Dock:
     def _place(self, near=None) -> None:
         l, t, r, b = near or self.pill.box()
         area = self._area((l + r) // 2, (t + b) // 2)
-        self.pill.place(*spot_xy(self._away or self.spot, area, self.pill.size, round(GAP * self.pill.scale)))
+        x, y = spot_xy(self._away or self.spot, area, self.pill.size, round(GAP * self.pill.scale))
+        self.pill.left = x + self.pill.size[0] / 2 > (area[0] + area[2]) / 2        # the card goes where there is room
+        self.pill.place(x, y)
 
     # -- shapes --------------------------------------------------------------
     def shrink(self) -> None:
@@ -136,7 +138,7 @@ class Dock:
         with self._lock:
             if not self.mini:
                 return
-            l, t, r, b = self.pill.box()
+            l, t, r, b = self.pill.whole()
             m = round(16 * self.pill.scale)      # the glow around it catches clicks too
             if not (l - m <= x <= r + m and t - m <= y <= b + m):
                 return
@@ -163,6 +165,10 @@ class Dock:
         elif kind in ("chat", "stream"):
             # Never the user's own words: only what ROBOO has to say.
             p.line = ev["text"][-160:] if kind == "stream" else ev["text"] if ev["role"] == "assistant" else ""
+        elif kind == "think":
+            p.begin(ev["say"])
+        elif kind == "task" and ev.get("say"):
+            p.step(ev["id"], ev["say"], ev["status"])
         elif kind == "notice":
             p.line = ev["message"]
         elif kind == "reminder":

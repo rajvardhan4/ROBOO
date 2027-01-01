@@ -25,6 +25,11 @@ const MOCK = {
   async fetch_models() { return { ok: true, models: ["model-a", "model-b"] }; },
   async save_setup(v) { await sleep(1200); Object.assign(this._cfg, v); return { ok: true, state: await this.get_state() }; },
   async save_prefs(v) { Object.assign(this._cfg, v); return this.get_state(); },
+  _ev: { slots: { hi_m: { id: "aaaaaaaa1", name: "Demo Hindi man" }, hi_f: { id: "aaaaaaaa2", name: "Demo Hindi woman" }, en_m: { id: "aaaaaaaa3", name: "Demo English man" } },
+    voices: [{ id: "aaaaaaaa1", name: "Demo Hindi man" }, { id: "aaaaaaaa2", name: "Demo Hindi woman" }, { id: "aaaaaaaa3", name: "Demo English man" }] },
+  async eleven_connect(k) { await sleep(600); return k ? { ok: true, ...this._ev } : { ok: false, error: "Pehle ElevenLabs ki API key daalo." }; },
+  async eleven_voices() { return { ok: true, ...this._ev }; }, async eleven_sample() { return { ok: false, error: "Mock" }; },
+  async eleven_pick() { return { ok: false, error: "Mock" }; }, async eleven_add() { return { ok: false, error: "Mock" }; }, async eleven_off() { return { ok: true }; },
   async send_text(t) {
     NX.on({ type: "chat", role: "user", text: t }); NX.on({ type: "state", state: "THINKING" });
     await sleep(500); NX.on({ type: "task", id: "a1", name: "web_search", status: "running", detail: "query=" + t });
@@ -134,7 +139,8 @@ const NX = {
       box.prepend(el);
     }
     el.className = `task ${ev.status === "running" || ev.status === "scheduled" ? "" : ev.status}`;
-    el.querySelector(".nm").textContent = ev.name.replace(/_/g, " ");
+    el.querySelector(".nm").textContent = ev.say || ev.name.replace(/_/g, " ");
+    el.querySelector(".nm").classList.toggle("say", !!ev.say);
     el.querySelector(".dt").textContent = ev.detail || "";
     el.querySelector(".ms").textContent = ev.ms != null ? `${ev.ms}ms` : ev.status === "scheduled" ? "SCHED" : "...";
     while (box.children.length > 25) box.lastChild.remove();
@@ -548,6 +554,7 @@ const NX = {
     $("setupKicker").textContent = settings ? "SYSTEM CONFIGURATION // SETTINGS" : "FIRST BOOT // SYSTEM INITIALIZATION";
     $("activateBtn").querySelector("span").textContent = settings ? "SAVE" : "ACTIVATE";
     this.loadForm();
+    if (settings) this.elevenLoad();
     $("setup").classList.add("show");
     setTimeout(() => $(settings ? "fNick" : "fNick").focus(), 300);
   },
@@ -557,6 +564,71 @@ const NX = {
   pickVoice(v) {
     this.voice = v;
     $("fVoice").querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.v === v));
+  },
+
+  // ── ElevenLabs: four voices, each can be swapped ─────────────────
+  SLOTS: { hi_m: "HINDI \u2642", hi_f: "HINDI \u2640", en_m: "ENGLISH \u2642", en_f: "ENGLISH \u2640" },
+  elevenSay(text, kind) { const m = $("eMsg"); m.textContent = text; m.className = "hint " + (kind || ""); },
+  async elevenLoad() {
+    const on = !!this.st.config.has_eleven;
+    $("eleven").classList.toggle("on", on); $("eSlots").innerHTML = ""; $("eKey").value = "";
+    $("eKey").placeholder = on ? "Saved key \u2014 leave blank to keep" : "Paste your ElevenLabs API key";
+    if (!on) return;
+    const r = await this.api.eleven_voices();
+    if (r.ok) this.elevenShow(r.slots, r.voices); else this.elevenSay(r.error, "bad");
+  },
+  elevenShow(slots, voices) {
+    this.eVoices = voices; this.eSlots = slots;
+    $("eleven").classList.add("on");
+    $("eSlots").innerHTML = Object.entries(this.SLOTS).map(([s, label]) => {
+      const now = slots[s], all = now && !voices.some((v) => v.id === now.id) ? [now, ...voices] : voices;
+      return `<div class="slot"><span>${label}</span><select data-s="${s}">${now ? "" : `<option value="">free voice</option>`}${all.map((v) =>
+        `<option value="${esc(v.id)}"${now && v.id === now.id ? " selected" : ""}>${esc(v.name)}</option>`).join("")}</select><button type="button" class="ghost" data-p="${s}">\u25B6</button></div>`;
+    }).join("");
+    $("eSlots").querySelectorAll("select").forEach((x) => x.onchange = () => this.elevenPick(x.dataset.s, x.value, x.selectedOptions[0].textContent));
+    $("eSlots").querySelectorAll("button").forEach((b) => b.onclick = async () => {
+      this.elevenSay("..."); const r = await this.api.eleven_sample(b.dataset.p);
+      if (r.ok) { this.elevenSay("Playing the sample.", "ok"); new Audio("data:audio/mpeg;base64," + r.audio).play(); } else this.elevenSay(r.error, "bad");
+    });
+  },
+  async elevenConnect() {
+    const b = $("eConnect"); b.textContent = "..."; b.disabled = true;
+    this.elevenSay("Looking for four voices that work with this key. This takes up to a minute.");
+    const r = await this.api.eleven_connect($("eKey").value.trim());
+    b.textContent = "CONNECT"; b.disabled = false;
+    if (!r.ok) return this.elevenSay(r.error, "bad");
+    this.st.config.has_eleven = true; $("eKey").value = ""; $("eKey").placeholder = "Saved key \u2014 leave blank to keep";
+    this.elevenShow(r.slots, r.voices);
+    const n = Object.keys(r.slots).length;
+    this.elevenSay(n === 4 ? "Connected. MALE or FEMALE above decides who speaks; Hindi or English goes by itself." : `Connected. ${n} of 4 voices found; choose the others below.`, "ok");
+  },
+  async elevenPick(slot, id, name) {
+    if (!id) return;
+    this.elevenSay("Trying the voice...");
+    const r = await this.api.eleven_pick(slot, id, name);
+    if (!r.ok) { this.elevenSay(r.error, "bad"); return this.elevenShow(this.eSlots, this.eVoices); }
+    this.eSlots = r.slots; this.elevenSay("Saved.", "ok"); new Audio("data:audio/mpeg;base64," + r.audio).play();
+  },
+  elevenById() {
+    const id = $("eId").value.trim();
+    if (!/^[A-Za-z0-9]{8,40}$/.test(id)) return this.elevenSay("That does not look like a voice ID.", "bad");
+    this.eVoices = [{ id, name: "ID " + id.slice(0, 8) }, ...this.eVoices.filter((v) => v.id !== id)];
+    this.elevenShow(this.eSlots, this.eVoices); $("eId").value = ""; this.elevenSay("Added. Now choose it in one of the four lists.", "ok");
+  },
+  async elevenOwn() {
+    const f = $("eFile").files[0];
+    if (!f) return this.elevenSay("Choose a recording first.", "bad");
+    if (!$("eMine").checked) return this.elevenSay("Tick the box: only your own voice, or with its owner's permission.", "bad");
+    if (f.size > 1e7) return this.elevenSay("The recording must be smaller than 10 MB.", "bad");
+    this.elevenSay("Uploading. This can take a minute.");
+    const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.readAsDataURL(f); });
+    const r = await this.api.eleven_add($("eName").value.trim(), f.name, data);
+    if (!r.ok) return this.elevenSay(r.error, "bad");
+    this.elevenShow(this.eSlots, [r.voice, ...this.eVoices]); this.elevenSay("Your voice is ready. Choose it in one of the four lists.", "ok");
+  },
+  async elevenOff() {
+    await this.api.eleven_off(); this.st.config.has_eleven = false;
+    await this.elevenLoad(); this.elevenSay("Key removed. The free voices speak again.", "ok");
   },
 
   pickTheme(t, silent) {

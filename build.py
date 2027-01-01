@@ -42,8 +42,8 @@ PyInstaller.__main__.run([
         "--osx-bundle-identifier=io.github.rajvardhan4.roboo",
         "--hidden-import=webview.platforms.cocoa",
     ] if MAC else [
-        f"--icon={HERE / 'assets' / 'roboo.ico'}",
-        f"--add-data={HERE / 'assets' / 'roboo.ico'}:assets",
+        f"--icon={HERE / 'assets' / 'icon.ico'}",
+        f"--add-data={HERE / 'assets' / 'icon.ico'}:assets",
         # Google recognition needs only the FLAC encoder, not the offline models.
         f"--add-binary={SR / 'flac-win32.exe'}:speech_recognition",
         "--collect-submodules=pycaw",
@@ -78,7 +78,7 @@ if MAC:
     sys.exit(0)
 
 app = DIST / "ROBOO"
-shutil.copy2(HERE / "assets" / "roboo.ico", app / "roboo.ico")
+shutil.copy2(HERE / "assets" / "icon.ico", app / "roboo.ico")
 (app / "README.txt").write_text(
     "ROBOO - holographic AI assistant\r\n\r\n"
     "1. Double-click ROBOO.exe\r\n"

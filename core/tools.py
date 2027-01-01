@@ -138,14 +138,14 @@ def _settle(limit: float = 8.0) -> str | None:
 _settling = threading.Lock()
 
 
-def show_result() -> None:
-    """At the end of a turn: what was opened or made must be in front, where the user sees it."""
+def show_result() -> str | None:
+    """At the end of a turn: what was opened or made must be in front, where the user sees it.
+    Returns the problem, if it is not."""
     made, ctx.made = ctx.made, None
     if made and CONTROL and made.exists():
         _launched("finder" if IS_MAC else "explorer")
         winutil.reveal(made)
-    if _launch:
-        _settle(5)
+    return _settle(7) if _launch else None
 
 
 def _bring(limit: float) -> str | None:
@@ -884,7 +884,14 @@ def type_text(text: str) -> str:
     if IS_MAC and winutil.process(winutil.foreground()) == "calculator":
         mac.write(text)                          # it takes keys, not pasted sums
     else:
+        was = screen.focused_text() if CONTROL else ""
         _paste(text)
+        if was and text not in was:              # the box tells what is in it: is the text there?
+            for _ in range(12):
+                if screen.focused_text() != was:
+                    return "Typed."
+                time.sleep(.05)
+            return "Could not type: the text did not arrive in the box. Click the box first, then type again."
     return "Typed."
 
 

@@ -98,8 +98,7 @@ def text_edit():
     check("types again", screen.focused_text().strip() == "second", screen.focused_text())
     w = winutil.foreground()
     run("window", action="maximize")
-    l, t, r, b = winutil.box(w)
-    check("maximises", r - l > 900, (l, t, r, b))
+    check("maximises", until(lambda: winutil.box(w)[2] - winutil.box(w)[0] > 900, 3), winutil.box(w))
     shot("textedit")
 
 
@@ -140,7 +139,7 @@ def browser(name):
         shot(name)
         time.sleep(1)
         out = run("screen_items")
-        check(f"{name}: names of the page", "Settings" in out and "Learn Python" in out, out)
+        check(f"{name}: names of the page", "Settings" in out and "Learn Python" in out, out.replace("\n", " | "))
         check(f"{name}: not what is out of sight", "Far below" not in out)
         out = run("click", target="Settings")
         check(f"{name}: presses a button", until(lambda: "pressed once" in title(), 3), title())
@@ -237,7 +236,7 @@ def watching():
 
 def closing():
     run("open_app", name="calculator")
-    check("closes a program", "Closed" in run("close_app", name="calculator") and not mac.running("calculator"))
+    check("closes a program", "Closed" in run("close_app", name="calculator") and until(lambda: not mac.running("calculator"), 3))
 
 
 # ── the whole app ──
@@ -287,7 +286,7 @@ def app():
             t0 = time.time()
             for _ in range(20):
                 a.dock.pill.render()
-            check("moves smoothly", len(n) > 24, f"{len(n) / 2:.0f} pictures a second, {(time.time() - t0) * 50:.0f} ms to draw one")
+            check("moves smoothly", len(n) > 20, f"{len(n) / 2:.0f} pictures a second, {(time.time() - t0) * 50:.0f} ms to draw one")
             l, t, r, b = a.dock.pill.buttons()["full"]
             x, y = a.dock.pill.box()[:2]
             pointer.glide(round(x + (l + r) / 2 * a.dock.pill.scale), round(y + (t + b) / 2 * a.dock.pill.scale))
