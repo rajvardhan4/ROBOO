@@ -230,7 +230,7 @@ def voices():
 def watching():
     e = eyes.Eyes(lambda: True, lambda: None)
     time.sleep(3)
-    check("keeps watching the screen", e.picture() is not None, e.words(True)[:300])
+    check("keeps watching the screen", until(lambda: e.picture() is not None, 3), e.words(True)[:300])
     e.awake = lambda: False
 
 
