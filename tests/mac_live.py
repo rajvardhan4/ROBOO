@@ -212,8 +212,8 @@ def voices():
     subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(TMP / "a.mp3"), str(TMP / "a.wav")], check=True)
     pcm = np.frombuffer((TMP / "a.wav").read_bytes()[4096:], np.int16)
     got = []
-    l = voice.Listener(lambda v: None, lambda t, *more: got.append(t), lambda s: None, lambda m: got.append("ERROR " + m))
-    l.auto, l.language = True, "en-US"
+    l = voice.Listener(lambda v: None, lambda t, pressed, others, known: got.extend([t, *others]), lambda s: None, lambda m: got.append("ERROR " + m))
+    l.auto = True                                # in its own setting: English (India) and Hindi listen together
     threading.Thread(target=l._loop, daemon=True).start()
     for i in range(0, len(pcm) - 800, 800):
         l._q.put(pcm[i:i + 800].tobytes())
@@ -221,7 +221,7 @@ def voices():
     for _ in range(60):
         l._q.put(np.zeros(800, np.int16).tobytes())
         time.sleep(.05)
-    check("hears a sentence", got and "youtube" in got[0].lower(), got)
+    check("hears a sentence", any("youtube" in t.lower() or "यूट्यूब" in t for t in got), got)
     check("the second try works too", "youtube" in " ".join(l._again(pcm.tobytes())).lower())
     m = voice.Listener(lambda v: None, lambda *a: None, lambda s: None, lambda m: None)
     print("      microphone of this machine:", m._candidates(), m.start(), m.device_name)
