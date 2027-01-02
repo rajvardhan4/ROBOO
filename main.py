@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import datetime
 
 
 def _unblock_bundle() -> None:
@@ -61,8 +62,8 @@ os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 import psutil
 import webview
 
-from core import (agenda, config, consent, dock, eleven, eyes, fast, hindi, history, mail, memory, pointer, providers, reminders, screen, tell, tools,
-                  voice, voiceid, winutil)
+from core import (agenda, config, consent, dock, eleven, eyes, fast, hindi, history, jobs, mail, memory, plan, pointer, providers, reminders, screen, spot, teach,
+                  tell, tools, voice, voiceid, winutil, words)
 from core.config import RES_DIR
 from core.guard import Stopped, guard, mouse
 
@@ -122,8 +123,8 @@ common way (hai, nahi, mein, kya).
 
 You control this computer through your tools. When the user asks for an action, call the tool - \
 never say you did something you did not do. For anything that changes over time (news, prices, \
-scores, weather, recent events) use web_search or get_weather instead of guessing. When the user tells you something worth \
-keeping about themselves, save it with remember.
+scores, weather, recent events) use web_search or get_weather instead of guessing. Save something with remember only when the \
+user asks you to; never on your own, and do not offer it.
 
 Doing tasks properly:
 - Finish the WHOLE request. "Notepad kholo aur hello likho" means opening and writing - \
@@ -132,7 +133,10 @@ not just the first step. Keep calling tools until every part is done, then reply
 the order you list them. "Notepad kholo aur hello likho" = open_app(name="notepad", write="hello"), a single call.
 - A long message can hold several jobs: do all of them, in order, then answer once.
 - When {user} wants something kept or changed for the future ("yaad rakhna", "aage se", "never", "aisa mat karna"), \
-call remember with from_now_on=true.
+call remember with from_now_on=true. Save it as one clean, short sentence with the sense of what was said, not the raw words: speech \
+recognition may have garbled them. If you cannot tell what is meant, ask instead of saving.
+- {user}'s to-do list is the tool tasks: "roz subah report bhejni hai", "kal Anup ko call karna hai", "aaj ke kaam batao", "report wala kaam ho gaya". \
+ROBOO reads it out by itself when it is opened in the morning. "Roz 10 baje Gmail kholna" said as an order to you = do_it true.
 - A website in a specific browser is one call: open_url with url and browser \
 ("chrome mein gmail kholo" -> open_url(url="mail.google.com", browser="chrome")).
 - Typing tools wait by themselves until a freshly opened app is ready; do not call wait for that.
@@ -340,6 +344,7 @@ class Assistant:
         self._weighty: set = set()               # those of them that delete, send or pay
         self._stranger_s: dict[tuple, str] = {}  # those asked for after a mail was read: a yes counts only if they were named
         self._allowed: set[tuple] = set()
+        self._last = ("", 0.0)                     # the request before, and when: "maine Claude bola tha" is about it
         self._did = ""                             # what the last turn did, if it only did something
         self._early: Turn | None = None            # started during a pause, waiting to hear that it was the end
         self.barged: str | None = None             # the speech the user is talking over
@@ -362,7 +367,10 @@ class Assistant:
         tools.ctx.emit = self.emit
         tools.ctx.confirm = self.confirm
         tools.ctx.said = lambda: " \n ".join([*(m["text"] for m in history.session() if m["role"] == "user"), self._said])
+        tools.ctx.now = lambda: self._turn.text if self._turn else ""
+        tools.ctx.mark = lambda box, at: self.cfg.get("show_clicks", True) and spot.show(box, at)
         tools.ctx.speak = self.say
+        self.jobs = jobs.Jobs(self)
         tools.ctx.quit = self.quit
         tools.ctx.vision = lambda img, q: self._ensure_session().vision(img, q)
         self.listener = voice.Listener(self._on_level, self._on_heard, self._on_mic_state,
@@ -405,21 +413,29 @@ class Assistant:
     def leave(self) -> None:
         """Say goodbye and close. What is not finished stays noted for the next start."""
         self._leaving = True
-        loud = self.cfg.get("voice_enabled", True)
-        self.say("Theek hai, bye.")
-        threading.Timer(2.4 if loud else .4, self.api.win_close).start()
+        loud, text = self.cfg.get("voice_enabled", True), "Theek hai, bye."
+        left = plan.today() if time.localtime().tm_hour >= 17 or time.localtime().tm_hour < 4 else []
+        if left:                                 # the end of the day
+            text += f" Aaj ye baaki reh gaya: {plan.spoken(left, True, 3)}."
+        self.say(text)
+        threading.Timer(1.3 + len(text) / 14 if loud else .4, self.api.win_close).start()
 
     def welcome(self) -> None:
         """ROBOO was opened: greet by name, ask what to do, and listen at once - no name needed."""
         name, call = (self.cfg.get("user_name") or "").strip(), (self.cfg.get("call_me") or "").strip()
         who = " ".join(w for w in (name[:1].upper() + name[1:], call if call.lower() != name.lower() else "") if w)
         who, now = f" {who}" if who else "", time.localtime()
-        first = self.cfg.get("last_open") != time.strftime("%Y-%m-%d", now)
-        self.cfg = config.save({"last_open": time.strftime("%Y-%m-%d", now)})
+        today = plan.day(datetime.fromtimestamp(time.mktime(now))).isoformat()
+        first = self.cfg.get("last_open") != today
+        self.cfg = config.save({"last_open": today})
+        tasks = plan.today() if first else []
         part = "morning" if 4 <= now.tm_hour < 12 else "afternoon" if 12 <= now.tm_hour < 17 else "evening"
         text = f"Good {part}{who}, welcome!" if first else f"Haan, welcome{who}!"
         text += " Pichla kaam adhoora reh gaya tha. Use poora karun, ya kuch aur karna hai?" if self.unfinished else \
-            " Aaj kya karna hai, bataiye." if first else " Ab kya karna hai, bataiye."
+            " Kya karna hai, bataiye." if tasks else " Aaj kya karna hai, bataiye." if first else " Ab kya karna hai, bataiye."
+        if tasks:                                # said before the question, so the answer can follow it
+            hello, rest = text.split("!", 1)
+            text = f"{hello}! Aaj {'ye kaam hai' if len(tasks) == 1 else f'ye {len(tasks)} kaam hain'}: {plan.spoken(tasks, True)}.{rest}"
         self._invited, self._arm_after = time.time() + self.TALK, True
         self._talk(True)
         self.say(text)
@@ -685,6 +701,12 @@ class Assistant:
             if fast.failed(out):
                 return out.removeprefix("Failed: ") if out.startswith("Failed: ") else self._report(turn)
             return "DONE"
+        job = self.jobs.run(turn, text)
+        if job:
+            return job
+        if plan.asked(text):
+            turn.exact, left = "tasks", plan.today()
+            return f"Aaj {'ye kaam hai' if len(left) == 1 else f'ye {len(left)} kaam hain'}: {plan.spoken(left, True, 12)}." if left else "Aaj ki list mein kuch baaki nahi hai."
         now = fast.clock(text, self._tongue(text))
         if now:
             return now
@@ -881,6 +903,7 @@ class Assistant:
 
     def _is_quick(self, text: str) -> bool:
         """A complete everyday command: no need to wait whether more comes."""
+        text = words.fix(text)
         nick = self.cfg.get("nickname", "")
         return bool(fast.steps(text, self.cfg) or fast.clock(text, self.cfg)) or fast.asks_done(text, nick) \
             or fast.stop_command(text, nick) or fast.quit_command(text, nick)
@@ -909,7 +932,10 @@ class Assistant:
     def _on_early(self, text: str, pressed: bool, others: list, known: bool | None = True) -> None:
         """A pause, perhaps the end: let the AI start thinking. Nothing is said or done before
         the sentence is really over (`gate`), and if the user goes on, this is thrown away."""
+        text, others = words.fix(text), [words.fix(o) for o in others]
         dropped = self._drop_early()
+        if self.jobs.open or jobs.asks_to_learn(text)[0]:
+            return                               # handled when it is over (submit)
         nick = self.cfg.get("nickname", "")
         if time.time() < self._limited and not fast.steps(text, self.cfg):
             return                               # the AI has a limit per minute: ask only once it is certain
@@ -1015,6 +1041,7 @@ class Assistant:
         return len(t) > 5 and any(difflib.SequenceMatcher(None, t, key(s)).ratio() > .75 or t in key(s) for s in self.said)
 
     def _on_heard(self, text: str, pressed: bool, others: list | tuple = (), known: bool | None = True) -> None:
+        text, others = words.fix(text), [words.fix(o) for o in others]
         nick = self.cfg.get("nickname") or "Roboo"
         self.emit("ear_min", {"min": round(max(.004, self.listener.top * .3 / 32768), 4)})
         if self.barged:
@@ -1067,6 +1094,34 @@ class Assistant:
             known = None
         self.submit(whole, source=source, others=others if whole == text == raw else (), known=known)
 
+    def task_due(self, task: dict, late: bool) -> None:
+        """The time of a task on the list has come."""
+        while (self.jobs.open or self.busy) and not self._leaving:
+            time.sleep(.5)                       # not in the middle of something else
+        text, at = task["text"], plan.clock(task["at"], True)
+        if late:
+            self.emit("reminder", {"message": text})
+            return self.say(f"{at} wala kaam reh gaya tha: {text}.")
+        if not task["run"]:
+            self.emit("reminder", {"message": text})
+            return self.say(f"{at} ho gaye: {text}.")
+        plan.done(task["id"])
+        self.submit(text, "timer")
+
+    def _corrected(self, turn: Turn, text: str) -> str | None:
+        """"Maine Claude bola tha": note how that word is heard, and give back the last request with it put right."""
+        last, at = self._last
+        found = words.correction(text, last if time.time() - at < 120 else "")
+        if not found or words.add(*found):
+            return None
+        self.emit("words", {"words": words.every()})
+        fixed = words.corrected(last, *found) if time.time() - at < 120 else ""
+        if not fixed or fixed == last:
+            turn.exact = "word"
+            return ""
+        self._said = fixed
+        return fixed
+
     def remind(self, message: str, late: bool) -> None:
         self.emit("reminder", {"message": message})
         self.say(("Yeh reminder ROBOO band hone par reh gaya tha: " if late else "Reminder: ") + message)
@@ -1090,6 +1145,8 @@ class Assistant:
             return
         if fast.stop_command(text, nick) and tools.cancel_power():
             return self.say("Theek hai, rok diya.")
+        if self.jobs.hear(text, source):
+            return
         if fast.quit_command(text, nick):
             self._leaving = True
             self.stop()
@@ -1173,7 +1230,7 @@ class Assistant:
                 self.unfinished = []
             called = {n for n, _, _ in turn.tools}
             if fast.to_keep(turn.text) and "remember" not in called and fast.worth_keeping(turn.text):
-                tools.remember(turn.text, True)  # the AI forgot to: keep the user's own words
+                tools.remember(memory.tidy(turn.text), True)     # the AI forgot to: keep the user's own words
                 called.add("remember")
             if "remember" in called:
                 self.cfg = config.load()
@@ -1219,7 +1276,10 @@ class Assistant:
 
     def _do_turn(self, turn: Turn, text: str) -> None:
         try:
-            reply = self._instant(turn, text)
+            fixed = self._corrected(turn, text)
+            self._last, text = (fixed or text, time.time()), fixed or text
+            reply = "Theek hai, ab se sahi samjhungi." if fixed == "" and voice.is_female(self.cfg.get("voice", "")) else \
+                "Theek hai, ab se sahi samjhunga." if fixed == "" else self._instant(turn, text)
             if not reply and not config.is_configured(self.cfg):
                 reply = self._local_command(turn, text) \
                     or "Pehle setup complete karo - API key aur nickname daalo."
@@ -1352,7 +1412,7 @@ class Api:
         again = self._started
         if not self._started:
             self._started = True
-            for job in (lambda: winutil.CONTROL and self._start_dock(), lambda: reminders.run(a.remind), self._check_update, tools.warm_up, self._watch_cursor,
+            for job in (lambda: winutil.CONTROL and self._start_dock(), lambda: reminders.run(a.remind), lambda: plan.run(a.task_due), self._check_update, tools.warm_up, self._watch_cursor,
                         lambda: winutil.CONTROL and winutil.hotkey(
                             self._hotkey, lambda n: self.push({"type": "hotkey_name", "name": n}))):
                 threading.Thread(target=job, daemon=True).start()
@@ -1468,6 +1528,7 @@ class Api:
             "presets": {k: {"label": v["label"], "base": v["base"], "model": v["model"]}
                         for k, v in providers.PRESETS.items()},
             "voices": voice.VOICES, "languages": voice.LANGUAGES,
+            "routines": teach.listed(), "tasks": plan.every(), "words": words.every(), "can_teach": winutil.IS_WIN,
             "memory": memory.facts(), "chat": history.session(), "version": config.VERSION,
             "mic": {"ok": self._assistant.listener.ok,
                     "device": self._assistant.listener.device_name},
@@ -1708,7 +1769,46 @@ class Api:
 
     def delete_memory(self, index):
         memory.delete_index(int(index))
+        self._assistant.session = None
         return memory.facts()
+
+    def add_memory(self, fact, always=False):
+        """Written by the user himself."""
+        if str(fact).strip():
+            memory.add(str(fact).strip()[:400], bool(always))
+            self._assistant.session = None       # the next request starts with it in mind
+        return memory.facts()
+
+    def edit_memory(self, index, fact):
+        memory.change(int(index), str(fact))
+        self._assistant.session = None
+        return memory.facts()
+
+    def add_word(self, heard, meant):
+        why = words.add(str(heard), str(meant))
+        return {"ok": not why, "error": why, "words": words.every()}
+
+    def delete_word(self, heard):
+        words.remove(str(heard))
+        return words.every()
+
+    def teach(self, name=""):
+        self._assistant.jobs.begin(str(name)[:60])
+
+    def delete_routine(self, name):
+        teach.remove(str(name))
+        return teach.listed()
+
+    def add_task(self, text, repeat="once", at="", run=False):
+        try:
+            plan.add(str(text), str(repeat), "", str(at), bool(run))
+        except ValueError as e:
+            return {"ok": False, "error": str(e), "tasks": plan.every()}
+        return {"ok": True, "tasks": plan.every()}
+
+    def delete_task(self, tid):
+        plan.remove(str(tid))
+        return plan.every()
 
     def greet(self):
         threading.Thread(target=self._assistant.welcome, daemon=True).start()

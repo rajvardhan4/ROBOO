@@ -33,7 +33,7 @@ from typing import Callable
 import psutil
 import requests
 
-from core import agenda, config, consent, files, mail, memory, redact, reminders, screen, winutil
+from core import agenda, config, consent, files, hindi, mail, memory, plan, redact, reminders, screen, winutil
 from core.guard import Stopped, guard
 
 IS_WIN, IS_MAC, CONTROL = winutil.IS_WIN, winutil.IS_MAC, winutil.CONTROL
@@ -50,6 +50,8 @@ class ToolContext:
     vision: Callable[[str, str], str] | None = None
     clear: Callable[[int, int], None] = staticmethod(lambda *_: None)   # move the pill off a point
     arrange: Callable[[str], str] = staticmethod(lambda *_: "Not available.")
+    now = staticmethod(lambda: "")       # the request that is being worked on, word for word
+    mark = staticmethod(lambda *_: None)    # show the user what is about to be pressed (core/spot.py)
     opened = 0.0          # when a page or an app was opened last: it may still be loading
     eyes = None           # core/eyes.py: what is on the screen, already read
     pointer = None        # core/pointer.py: moves the mouse where the user can see it
@@ -991,6 +993,7 @@ def _into(into: str) -> str | None:
         with guard.hands():
             if ctx.pointer:
                 ctx.pointer.glide(*it.middle)
+            ctx.mark(it.box, it.middle)
             _gui().click(*it.middle)
             for _ in range(12):
                 if screen.in_box(it):
@@ -1189,6 +1192,8 @@ def click(target: str, nth: float = 1, kind: str = "single") -> str:
     with guard.hands():
         if ctx.pointer:
             ctx.pointer.glide(*it.middle)
+        ctx.mark(it.box, it.middle)
+        guard.sleep(.09)                         # the eye needs a moment to follow
         pyautogui.click(*it.middle, clicks=2 if kind == "double" else 1, interval=0.06,
                         button="right" if kind == "right" else "left")
     if it.role == "text box" and kind == "single" and it.name != "text box":
@@ -1275,6 +1280,7 @@ def drag(what: str, to: str) -> str:
     move = ctx.pointer.glide if ctx.pointer else lambda x, y, seconds=.25: pyautogui.moveTo(x, y, seconds)
     with guard.hands():
         move(x0, y0)
+        ctx.mark(it.box, (x0, y0))
         pyautogui.mouseDown()
         try:
             guard.sleep(0.06)
@@ -1761,19 +1767,60 @@ def set_reminder(minutes: float, message: str) -> str:
     return f"Reminder set for {minutes:g} minutes from now."
 
 
-@tool("remember", "Save something to long-term memory: a fact about the user, or an instruction for how you should "
-      "behave from now on (\"yaad rakhna\", \"aage se\", \"always\", \"never\", \"don't do that again\").",
-      {"fact": _s("What to remember, complete and clear on its own, as an instruction if it is one"),
+@tool("remember", "Save something to long-term memory. ONLY when the user asks for it (\"yaad rakhna\", \"memory mein daalo\", \"aage se\", "
+      "\"remember that\") or says how to address them; never because something seems worth keeping.",
+      {"fact": _s("What to remember: one short, clear sentence in the third person, complete on its own, nothing added or guessed. An instruction if it is one"),
        "from_now_on": {"type": "boolean", "description": "true = an instruction to follow in every later conversation"},
        "call_me": _s("Only when the user says how to address them, e.g. Sir")}, ["fact"])
 def remember(fact: str, from_now_on: bool = False, call_me: str = "") -> str:
+    from core import fast
+    now = ctx.now()
+    if not (fast.to_keep(now) or call_me.strip() and fast.names_himself(now)):
+        return "Not done: the user did not ask to have anything remembered, so nothing was saved. Do not mention it, just go on."
     if ctx.outside and not ctx.confirm("REMEMBER", fact):       # a mail must not be able to give standing orders
         return "Not done, the user did not ask for this: nothing was saved."
-    memory.add(fact, bool(from_now_on))
+    if fact.strip():
+        memory.add(fact[:400], bool(from_now_on))
     if call_me.strip():
         config.save({"call_me": call_me.strip()[:40]})
     ctx.emit("memory", {"facts": memory.facts()})
     return "Saved to memory. Confirm in two or three words, without repeating it."
+
+
+@tool("tasks", "The user's own to-do list, which ROBOO reads out when it is opened in the morning. Use it for \"roz subah ... karna hai\", "
+      "\"kal ... yaad dilana\", \"aaj ke kaam batao\", \"ye kaam ho gaya\". For \"in 10 minutes\" use set_reminder.",
+      {"action": {"type": "string", "enum": ["add", "list", "done", "remove"]},
+       "task": _s("add: the task in the user's own words, short, without the time; done, remove: which one"),
+       "repeat": _s("add: once (default), daily, weekdays, or days like mon,thu"),
+       "day": _s("add, once: YYYY-MM-DD, default today"),
+       "time": _s("add: HH:MM in 24 hours, only when the user named a clock time. Subah, shaam or raat alone is no time: leave it out"),
+       "do_it": {"type": "boolean", "description": "add: true only when the user wants YOU to do it at that time (\"roz 10 baje Gmail kholna\"); "
+                 "task is then the command in the user's own words. false = the user does it and is told"}}, ["action"])
+def tasks(action: str, task: str = "", repeat: str = "once", day: str = "", time: str = "", do_it: bool = False) -> str:
+    if action == "list":
+        now, rest = plan.today(), plan.every()
+        later = [t for t in rest if t["id"] not in {n["id"] for n in now}]
+        return f"Still to do today: {plan.spoken(now, False, 20) or 'nothing'}.\nOther tasks (done today, or for another day): {plan.spoken(later, False, 20) or 'none'}."
+    if action == "add":
+        if ctx.outside and not ctx.confirm("TASK", task):
+            return "Not done, the user did not ask for this: nothing was added."
+        if do_it:                                # it runs later as if the user had said it, so it must be what was said
+            said = set(re.findall(r"\w+", hindi.romanise(ctx.said()).lower()))
+            mine = re.findall(r"\w+", hindi.romanise(task).lower())
+            if sum(w in said for w in mine) < .7 * len(mine):
+                return "Not done: with do_it the task must be in the user's own words. Call it again with exactly the words that were said."
+        try:
+            t = plan.add(task, repeat, day, time, do_it)
+        except ValueError as e:
+            return f"Could not add it: {e}."
+        out = f"Added: {t['text']} ({t['repeat']}{' at ' + t['at'] if t['at'] else ''}{', from ' + t['date'] if t['date'] > plan.day().isoformat() else ''})."
+    else:
+        hit = (plan.done if action == "done" else plan.remove)(task)
+        if not hit:
+            return f"Not found: no task like '{task}'. The list: {plan.spoken(plan.every(), False, 20) or 'empty'}."
+        out = f"{'Done for today' if action == 'done' else 'Removed'}: {hit[0]['text']}."
+    ctx.emit("tasks", {"tasks": plan.today(), "every": plan.every()})
+    return out
 
 
 @tool("forget", "Remove facts from memory that contain the given text.",

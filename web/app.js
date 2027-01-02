@@ -16,6 +16,8 @@ const MOCK = {
     return { configured: !!this._cfg.nickname, config: { ...this._cfg, has_key: false },
       presets: { anthropic: { label: "Anthropic Claude", base: "https://api.anthropic.com", model: "claude-opus-5-5" }, gemini: { label: "Google Gemini", base: "", model: "auto" }, openai: { label: "OpenAI", base: "https://api.openai.com/v1", model: "gpt-4o-mini" }, ollama: { label: "Ollama (local)", base: "http://localhost:11434/v1", model: "llama3.2" }, custom: { label: "Custom (OpenAI-compatible)", base: "", model: "" } },
       voices: [["en-IN-PrabhatNeural", "Prabhat - English (India), male"]], languages: [["en-IN", "English (India)"]],
+      can_teach: true, words: { flood: "Claude" }, tasks: [{ id: "x", text: "report bhejna", repeat: "daily", at: "10:00", run: false }],
+      routines: [{ name: "subah wala kaam", made: "2027-01-02", steps: ["mail.google.com kholna", "Compose dabana", "Subject mein \"Report\" likhna"] }],
       memory: [{ fact: "Likes lofi music while coding", at: "2026-09-30" }], mic: { ok: true, device: "Mock mic" }, tools: [],
       modes: { low: "LOW", medium: "MEDIUM", fast: "FAST", superfast: "SUPER FAST" } };
   },
@@ -44,7 +46,9 @@ const MOCK = {
   },
   async mic_press() { return { ok: true, armed: true }; }, async stop() {},
   async speech_done() { NX.on({ type: "state", state: "IDLE" }); },
-  async barge() {}, async clear_chat() {}, async delete_memory() { return []; }, async greet() {},
+  async barge() {}, async clear_chat() {}, async delete_memory() { return []; }, async add_memory(f) { return [{ fact: f, at: "2027-01-02" }]; }, async edit_memory(i, f) { return [{ fact: f, at: "2027-01-02" }]; },
+  async add_word(h, m) { return h && m ? { ok: true, words: { [h]: m } } : { ok: false, error: "Dono shabd likho.", words: {} }; }, async delete_word() { return {}; }, async teach() {}, async delete_routine() { return []; },
+  async add_task(t, r, at, run) { return { ok: true, tasks: [{ id: "a", text: t, repeat: r, at, run }] }; }, async delete_task() { return []; }, async greet() {},
   async stats() {
     const r = () => Math.random() * 100;
     return { cpu: 20 + Math.random() * 40, cores: Array.from({ length: 12 }, r), ram: 63, ram_used: 10.1, ram_total: 16, disk: 71, up: Math.random() * 90e3, down: Math.random() * 600e3, procs: 312, battery: 84, plugged: true, uptime: 49000 };
@@ -83,6 +87,9 @@ const NX = {
       case "skip": case "merge": [...$("chat").querySelectorAll(".msg.user")].pop()?.remove(); break;   // not for ROBOO / goes on in the next one
       case "hotkey_name": $("micBtn").title = `Talk (Ctrl+Space here, ${ev.name} from any app)`; break;
       case "hotkey": if (!document.querySelector(".overlay.show")) this.micPress(); break;
+      case "routines": if (this.st) { this.st.routines = ev.routines; this.renderJobs(); } break;
+      case "tasks": if (this.st) { this.st.tasks = ev.every; this.renderJobs(); } break;
+      case "words": if (this.st) { this.st.words = ev.words; this.renderWords(); } break;
       case "memory": if (this.st) { this.st.memory = ev.facts; this.renderMemory(); } break;
       case "mode": this.activeModel = null; this.showMode(ev.mode); break;
       case "model": this.activeModel = ev.model; this.showMode(ev.mode); break;
@@ -399,7 +406,44 @@ const NX = {
   renderMemory() {
     const list = this.st?.memory || [];
     $("memList").innerHTML = list.length ? list.map((m, i) => `<div class="m" style="animation-delay:${i * 30}ms"><p>${esc(m.fact)}</p><small>${esc(m.at)}</small><button onclick="NX.delMem(${i})">✕</button></div>`).join("")
-      : `<div class="empty">Nothing yet. Tell your assistant about yourself.</div>`;
+      : `<div class="empty">Nothing yet. Say "yaad rakhna ..." or write it above.</div>`;
+    $("memList").querySelectorAll("p").forEach((p, i) => p.onclick = () => {
+      const t = document.createElement("textarea"); t.value = list[i].fact; t.maxLength = 400; p.replaceWith(t); t.focus();
+      t.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); t.blur(); } if (e.key === "Escape") { t.value = list[i].fact; t.blur(); } };
+      t.onblur = async () => { if (t.value.trim() && t.value !== list[i].fact) this.st.memory = await this.api.edit_memory(i, t.value); this.renderMemory(); };
+    });
+  },
+  async addMem() {
+    const f = $("mFact").value.trim(); if (!f) return $("mFact").focus();
+    this.st.memory = await this.api.add_memory(f, $("mAlways").checked); $("mFact").value = ""; $("mAlways").checked = false; this.renderMemory();
+  },
+  row: (title, small, del) => `<div class="m"><p>${esc(title)}</p><small>${esc(small)}</small><button type="button" title="Delete" data-del="${esc(del)}">✕</button></div>`,
+  dels(box, f) { $(box).querySelectorAll("[data-del]").forEach((b) => b.onclick = () => f(b.dataset.del)); },
+  renderWords() {
+    $("wordList").innerHTML = Object.entries(this.st.words || {}).map(([h, m]) => this.row(`${h} → ${m}`, "", h)).join("");
+    this.dels("wordList", async (h) => { this.st.words = await this.api.delete_word(h); this.renderWords(); });
+  },
+  async addWord() {
+    const r = await this.api.add_word($("wHeard").value, $("wMeant").value);
+    $("wMsg").className = "hint " + (r.ok ? "ok" : "bad"); $("wMsg").textContent = r.ok ? "Saved." : r.error;
+    if (r.ok) { $("wHeard").value = $("wMeant").value = ""; this.st.words = r.words; this.renderWords(); }
+  },
+  renderJobs() {
+    $("jTeach").disabled = !this.st.can_teach; if (!this.st.can_teach) $("jHint").textContent = "Teaching works only on Windows for now.";
+    $("jobList").innerHTML = (this.st.routines || []).map((r) => this.row(r.name, r.steps.map((s, i) => `${i + 1}. ${s}`).join("   "), r.name)).join("");
+    this.dels("jobList", async (n) => { this.st.routines = await this.api.delete_routine(n); this.renderJobs(); });
+    const rep = { once: "once", daily: "every day", "mon,tue,wed,thu,fri": "Mon to Fri" };
+    $("taskList").innerHTML = (this.st.tasks || []).map((t) => this.row(t.text, [rep[t.repeat] || t.repeat, t.at, t.run ? "done by your assistant" : ""].filter(Boolean).join(" · "), t.id)).join("");
+    this.dels("taskList", async (i) => { this.st.tasks = await this.api.delete_task(i); this.renderJobs(); });
+  },
+  async teachJob() { $("setup").classList.remove("show"); this.pickTheme(this.st.config.theme); await this.api.teach($("jName").value.trim()); $("jName").value = ""; },
+  async addTask() {
+    const t = $("tText").value.trim(), at = $("tAt").value, run = $("tRun").checked, msg = $("tMsg"); msg.className = "hint bad";
+    if (!t) { msg.textContent = "Write the task."; return; }
+    if (run && !at) { msg.textContent = "Choose the time at which it should do this."; return; }
+    const r = await this.api.add_task(t, $("tRepeat").value, at, run);
+    if (!r.ok) { msg.textContent = r.error; return; }
+    msg.className = "hint ok"; msg.textContent = "Added."; $("tText").value = $("tAt").value = ""; $("tRun").checked = false; this.st.tasks = r.tasks; this.renderJobs();
   },
   async delMem(i) { this.st.memory = await this.api.delete_memory(i); this.renderMemory(); },
   toast(title, msg) {
@@ -499,7 +543,9 @@ const NX = {
     $("fProvider").onchange = () => this.providerChanged(true);
     if (!this._bound) {
       this._bound = true;
-      $("setup").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT") this.activate(true); });
+      $("setup").addEventListener("keydown", (e) => { if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
+        const own = { wHeard: "addWord", wMeant: "addWord", jName: "teachJob", tText: "addTask", tAt: "addTask" }[e.target.id];
+        own ? this[own]() : this.activate(true); });
     }
   },
 
@@ -507,7 +553,7 @@ const NX = {
     const c = this.st.config;
     $("fNick").value = c.nickname || ""; $("fNick").oninput();
     $("fUser").value = c.user_name || "";
-    $("fCall").value = c.call_me || ""; $("fText").checked = !!c.pill_text; this.pickMode(c.mode);
+    $("fCall").value = c.call_me || ""; $("fText").checked = !!c.pill_text; $("fClicks").checked = c.show_clicks !== false; this.pickMode(c.mode);
     $("fDock").value = c.dock || ""; if ($("fDock").selectedIndex < 0) $("fDock").value = "";
     $("fKey").value = ""; $("fKey").placeholder = c.has_key ? `Saved key ${c.key_hint} — leave blank to keep` : "Paste any AI API key - Claude, Gemini, OpenAI, Groq, OpenRouter...";
     $("fProvider").value = c.provider || "anthropic";
@@ -522,7 +568,7 @@ const NX = {
     $("saveAnyway").style.display = "none"; $("detectBadge").classList.remove("show");
   },
 
-  SECS: { you: "You and me", ai: "AI", voice: "Voice", listen: "Listening", look: "Look and speed", small: "Small window", mail: "Mail and calendar" },
+  SECS: { you: "You and me", ai: "AI", voice: "Voice", listen: "Listening", jobs: "Jobs and tasks", look: "Look and speed", small: "Small window", mail: "Mail and calendar" },
   section(k) {
     $("setup").querySelectorAll("[data-sec]").forEach((f) => f.classList.toggle("other", !!k && f.dataset.sec !== k));
     $("secs").querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.k === k));
@@ -547,7 +593,7 @@ const NX = {
     $("setupKicker").textContent = settings ? "Settings" : "Welcome";
     $("activateBtn").querySelector("span").textContent = settings ? "Save" : "Start";
     this.loadForm();
-    if (settings) { this.elevenLoad(); this.voiceShow(); this.linksShow(); }
+    if (settings) { this.renderJobs(); this.renderWords(); this.elevenLoad(); this.voiceShow(); this.linksShow(); }
     $("setup").classList.add("show");
     setTimeout(() => $(settings ? "fNick" : "fNick").focus(), 300);
   },
@@ -740,7 +786,7 @@ const NX = {
       voice: this.voice || "en-IN-PrabhatNeural", language: $("fLang").value, theme: this.theme || "light",
     };
     if (this.settingsMode) { v.voice_enabled = $("fVoiceOn").checked; v.auto_listen = $("fAuto").checked;
-      v.call_me = $("fCall").value.trim(); v.pill_text = $("fText").checked; if (this.mode) v.mode = this.mode; if ($("fDock").value) v.dock = $("fDock").value; }
+      v.call_me = $("fCall").value.trim(); v.pill_text = $("fText").checked; v.show_clicks = $("fClicks").checked; if (this.mode) v.mode = this.mode; if ($("fDock").value) v.dock = $("fDock").value; }
     const msg = $("setupMsg"); msg.className = "setup-msg";
     const need = (k) => this.settingsMode && this.section(k);       // show the page with the empty field
     if (!v.nickname) { need("you"); msg.textContent = "Give your assistant a nickname."; return $("fNick").focus(); }

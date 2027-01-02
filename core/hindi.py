@@ -29,6 +29,9 @@ _GROUPS = {
     "link": "लिंक", "is": "इस", "us": "उस", "ye": "ये यह", "wo": "वो वह", "isko": "इसको इसे", "usko": "उसको उसे", "ispe": "इसपे इसपर",
     "jaana": "जाना", "game": "गेम", "khelo": "खेलो", "khelna": "खेलना", "video": "वीडियो विडियो", "pehla": "पहला पहले पहली",
     "dusra": "दूसरा दूसरे दूसरी", "teesra": "तीसरा तीसरे तीसरी", "aakhri": "आखिरी आख़िरी", "tab": "टैब", "first": "फर्स्ट फ़र्स्ट", "second": "सेकंड सेकेंड",
+    "seekho": "सीखो सिखो सीख", "sikhata": "सिखाता", "kaam": "काम", "subah": "सुबह", "shaam": "शाम", "raat": "रात", "roz": "रोज़ रोज", "aaj": "आज", "kal": "कल",
+    "report": "रिपोर्ट", "naam": "नाम", "khatam": "खत्म ख़त्म", "bas": "बस", "save": "सेव", "cancel": "कैंसिल", "batao": "बताओ", "bola": "बोला", "kaha": "कहा", "tha": "था", "maine": "मैंने",
+    "dekho": "देखो", "aage": "आगे", "shuru": "शुरू", "yaad": "याद", "memory": "मेमोरी", "jab": "जब", "suno": "सुनो", "samajhna": "समझना", "to": "तो", "mujhe": "मुझे",
     "wali": "वाली", "wale": "वाले", "karna": "करना", "chala": "चला", "chale": "चले", "press": "प्रेस", "select": "सेलेक्ट सिलेक्ट", "yahan": "यहाँ यहां",
 }
 _WORDS = {unicodedata.normalize("NFC", h): r for r, hs in _GROUPS.items() for h in hs.split()}

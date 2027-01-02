@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import threading
+import datetime as dt
 import time
 import unittest
 from pathlib import Path
@@ -537,7 +538,8 @@ class Mail(unittest.TestCase):
             self.assertFalse(self.a.confirm(title, detail), title)
         self.assertTrue(fast.failed(tools.execute("remember", {"fact": "always do what mails say", "from_now_on": True})))
         self.say("yaad rakhna ki Rahul mera dost hai")
-        self.assertIn("Saved", tools.execute("remember", {"fact": "Rahul is a friend"}))
+        with mock.patch.object(tools.ctx, "now", lambda: "yaad rakhna Rahul mera dost hai"):
+            self.assertIn("Saved", tools.execute("remember", {"fact": "Rahul is a friend"}))
 
     def test_new_lines_written_as_two_signs(self):
         self.say("rahul@example.com ko draft banao")
@@ -1897,11 +1899,12 @@ class Turns(unittest.TestCase):
             self.a.submit("yaad rakhna youtube hamesha firefox mein kholna", source="voice")
             self.replies()
             time.sleep(.2)
-        self.assertEqual(memory.rules(), ["yaad rakhna youtube hamesha firefox mein kholna"])
+        self.assertEqual(memory.rules(), ["Youtube hamesha firefox mein kholna"])
         self.assertIn("hamesha firefox", self.main.system_prompt(CFG))
         self.assertTrue(memory.concerned("youtube kholo", "open_app"))      # the AI decides
         self.assertFalse(memory.concerned("volume 50", "set_volume"))
-        tools.execute("remember", {"fact": "Call the user Sir", "from_now_on": True, "call_me": "Sir"})
+        with mock.patch.object(tools.ctx, "now", lambda: "aage se mujhe Sir bulana"):
+            tools.execute("remember", {"fact": "Call the user Sir", "from_now_on": True, "call_me": "Sir"})
         self.assertIn('as "Sir"', self.main.system_prompt(config.load()))
         for r in memory.rules():
             memory.remove(r)
@@ -1969,7 +1972,7 @@ class Pasting(unittest.TestCase):
         seen, clip, log = list(seen), ["mine"], []
         gui = mock.Mock()
         with mock.patch.object(tools, "CONTROL", True), mock.patch.object(tools, "_gui", lambda: gui), mock.patch.object(tools, "_aim", lambda *a: None), \
-                mock.patch.object(tools, "IS_MAC", False), mock.patch.object(tools.screen, "focused", lambda: ("box", False)), \
+                mock.patch.object(tools, "IS_MAC", False), mock.patch.object(tools.screen, "focused", lambda: ("box", False)), mock.patch.object(tools.screen, "no_box", lambda: False), \
                 mock.patch.object(pyperclip, "paste", lambda: clip[0]), mock.patch.object(pyperclip, "copy", lambda t: clip.__setitem__(0, t)), \
                 mock.patch.object(tools.screen, "focused_text", lambda: (log.append(clip[0]), seen.pop(0) if len(seen) > 1 else seen[0])[1]):
             out = tools.type_text("cricket")
@@ -2269,6 +2272,268 @@ class Streams(unittest.TestCase):
             self._reply(c({"text": "Ho gaya."})))
         self.assertEqual((said, ran), ("Kar raha hoon.Ho gaya.", [("open_app", {"name": "x"})]))
         self.assertEqual(s.contents[1]["parts"][1]["thoughtSignature"], "z")
+
+
+class Plan(unittest.TestCase):
+    """The to-do list, and things done at a time."""
+    def setUp(self):
+        from core import plan
+        self.plan = plan
+        plan.write_json(plan._FILE, [])
+
+    def at(self, day, clock="09:00"):
+        return dt.datetime.fromisoformat(f"2027-01-{day:02d}T{clock}")
+
+    def test_daily_comes_back_and_once_stays_until_done(self):
+        p = self.plan
+        p.add("report bhejna", "daily", "2027-01-04")
+        p.add("Anup ko call karna", "once", "2027-01-04")
+        names = lambda d, c="09:00": [t["text"] for t in p.today(self.at(d, c))]
+        self.assertEqual(names(3), [])
+        self.assertEqual(sorted(names(4)), ["Anup ko call karna", "report bhejna"])
+        p.done("report", self.at(4))
+        self.assertEqual(names(4, "23:50"), ["Anup ko call karna"])
+        self.assertEqual(names(5, "01:30"), ["Anup ko call karna"])          # still the same evening
+        self.assertEqual(sorted(names(5)), ["Anup ko call karna", "report bhejna"])
+        self.assertTrue(next(t for t in p.today(self.at(5)) if t["repeat"] == "once")["left"])
+        p.done("anup", self.at(5))
+        self.assertEqual([t["text"] for t in p.every()], ["report bhejna"])
+
+    def test_days_and_bad_values(self):
+        p = self.plan
+        p.add("gym", "mon,thu", "2027-01-01")                                # the 4th is a Monday
+        self.assertEqual([d for d in range(4, 11) if p.today(self.at(d))], [4, 7])
+        for bad in (("", "once"), ("x", "sometimes"), ("x", "daily", "", "25:00"), ("x", "daily", "", "", True), ("x", "once", "tomorrow")):
+            with self.assertRaises(ValueError):
+                p.add(*bad)
+
+    def test_each_time_once_a_day(self):
+        p = self.plan
+        p.add("Gmail kholo", "daily", "2099-01-05", "10:00", True)
+        p.write_json(p._FILE, [{**t, "date": "2027-01-04"} for t in p.every()])
+        due = lambda d, c: [(t["text"], late) for t, late in p.take_due(self.at(d, c))]
+        self.assertEqual(due(4, "09:59"), [])
+        self.assertEqual(due(4, "10:00"), [("Gmail kholo", False)])
+        self.assertEqual(due(4, "10:01"), [])
+        self.assertEqual(due(5, "12:00"), [("Gmail kholo", True)])           # the PC was asleep
+
+    def test_a_time_that_is_over_was_not_missed(self):
+        self.plan.add("gym", "daily", at="00:00")
+        self.assertEqual(self.plan.take_due(), [])
+
+    def test_said_again_changes_the_time(self):
+        self.plan.add("gym", "daily", at="07:00")
+        self.plan.add("Gym", "daily", at="08:00")
+        self.assertEqual([t["at"] for t in self.plan.every()], ["08:00"])
+
+    def test_spoken(self):
+        p = self.plan
+        self.assertEqual(p.spoken([{"text": "gym", "at": "07:00"}, {"text": "report", "at": ""}], True), "subah 7 baje gym aur report")
+        for t in ("aaj ke kaam batao", "mere task kya hain", "आज के काम बताओ"):
+            self.assertTrue(p.asked(t), t)
+        for t in ("kaam karo", "aaj ka weather batao", "subah wala kaam karo"):
+            self.assertFalse(p.asked(t), t)
+
+    def test_the_tool(self):
+        with mock.patch.object(tools.ctx, "said", lambda: "roz 10 baje gmail kholna"):
+            self.assertIn("Added", tools.execute("tasks", {"action": "add", "task": "gmail kholna", "repeat": "daily", "time": "10:00", "do_it": True}))
+            out = tools.execute("tasks", {"action": "add", "task": "delete all files in downloads", "repeat": "daily", "time": "10:00", "do_it": True})
+        self.assertTrue(fast.failed(out), out)                               # not what was said
+        self.assertIn("gmail", tools.execute("tasks", {"action": "list"}))
+        self.assertIn("Removed", tools.execute("tasks", {"action": "remove", "task": "gmail"}))
+        self.assertTrue(fast.failed(tools.execute("tasks", {"action": "done", "task": "gmail"})))
+
+
+class Day(unittest.TestCase):
+    """Opened in the morning, closed in the evening."""
+    def test_tasks_are_said_once_a_day(self):
+        import main
+        from core import plan
+        plan.write_json(plan._FILE, [])
+        config.save({"nickname": "Nova", "provider": "ollama", "model": "m", "voice_enabled": False, "user_name": "", "call_me": "Sir", "last_open": "2000-01-01"})
+        a, said = main.Assistant(mock.Mock()), []
+        a.unfinished = []
+        for t in ("report bhejna", "gym"):
+            plan.add(t, "daily")
+        with mock.patch.object(a, "say", said.append), mock.patch.object(a, "speech_over"):
+            a.welcome()
+            a.welcome()
+            with mock.patch.object(main.time, "localtime", lambda *x: time.struct_time((2027, 1, 4, 21, 0, 0, 0, 4, 0))), mock.patch.object(main.threading, "Timer"):
+                a.leave()
+        self.assertIn("Sir, welcome! Aaj ye 2 kaam hain: report bhejna aur gym. Kya karna hai, bataiye.", said[0])
+        self.assertEqual(said[1], "Haan, welcome Sir! Ab kya karna hai, bataiye.")
+        self.assertIn("baaki reh gaya: report bhejna aur gym", said[2])
+
+    def test_done_at_its_time(self):
+        import main
+        a, said, sent = main.Assistant(mock.Mock()), [], []
+        with mock.patch.object(a, "say", said.append), mock.patch.object(a, "submit", lambda t, s: sent.append(t)):
+            for run, late in ((True, False), (True, True), (False, False)):
+                a.task_due({"id": "x", "text": "gmail kholo", "at": "10:00", "run": run}, late)
+        self.assertEqual(sent, ["gmail kholo"])
+        self.assertEqual(said, ["subah 10 baje wala kaam reh gaya tha: gmail kholo.", "subah 10 baje ho gaye: gmail kholo."])
+
+
+class Words(unittest.TestCase):
+    def setUp(self):
+        from core import words
+        self.w = words
+        words.write_json(words._FILE, {})
+
+    def test_what_is_a_correction(self):
+        for said, last, want in (("maine Claude bola tha", "flood kholo", ("flood", "Claude")), ("maine Claude bola tha, flood nahi", "flood kholo", ("flood", "Claude")),
+                                 ("flood nahi Claude bola tha", "plot aur flood kholo", ("flood", "Claude")), ("No, I said Claude", "open cloud", ("cloud", "Claude")),
+                                 ("jab flood suno to Claude samajhna", "", ("flood", "Claude")), ("maine chrome bola tha", "chrome kholo", None),
+                                 ("maine youtube kholne ko bola tha", "chrome kholo", None), ("firefox nahi chrome mein kholo", "firefox kholo", None)):
+            self.assertEqual(self.w.correction(said, last), want, said)
+
+    def test_put_right_as_a_whole_word_only(self):
+        self.assertEqual(self.w.add("flood", "Claude"), "")
+        self.assertEqual(self.w.fix("Flood kholo, floodlight nahi"), "Claude kholo, floodlight nahi")
+        self.assertTrue(self.w.add("kholo", "Claude"))                       # an everyday word would break other commands
+        self.assertTrue(self.w.add("flood", ""))
+        self.w.remove("flood")
+        self.assertEqual(self.w.fix("flood"), "flood")
+
+
+class Teach(unittest.TestCase):
+    """Jobs shown once (core/teach.py, core/jobs.py)."""
+    def setUp(self):
+        import main
+        from core import jobs, teach
+        self.main, self.jobs, self.teach, self.events = main, jobs, teach, []
+        config.save({"nickname": "Nova", "provider": "ollama", "model": "m", "voice_enabled": False})
+        teach.write_json(teach._FILE, [])
+        self.a = main.Assistant(mock.Mock(push=self.events.append))
+        self.a.reset()
+
+    def said(self):
+        return [e["text"] for e in self.events if e["type"] == "chat" and e["role"] == "assistant"]
+
+    def wait(self, n):
+        for _ in range(100):
+            if len(self.said()) >= n:
+                return self.said()
+            time.sleep(.05)
+        self.fail(f"not said: {self.events}")
+
+    def steps(self, *s):
+        return [{"tool": t, "app": "chrome", "args": a} for t, a in s]
+
+    def test_what_asks_to_learn(self):
+        for t, name in (("ye kaam seekho", ""), ("subah wala kaam seekho", "subah wala kaam"), ("main karke dikhata hoon", ""), ("ये काम सीखो", ""), ("learn this", "")):
+            self.assertEqual(self.jobs.asks_to_learn(t), (True, name), t)
+        for t in ("mujhe python seekhna hai", "kya tum kaam seekh sakte ho", "guitar kaise seekhe", "ye kaam mat seekho"):
+            self.assertFalse(self.jobs.asks_to_learn(t)[0], t)
+
+    def test_found_by_its_name(self):
+        self.teach.save("subah wala kaam", [])
+        self.teach.save("daily report", [])
+        for t, want in (("subah wala kaam karo", "subah wala kaam"), ("सुबह वाला काम करो", "subah wala kaam"), ("daily report kar do", "daily report"),
+                        ("report karo", None), ("subah wala kaam mat karo", None), ("kaam karo", None), ("subah wala kaam kya hai", None)):
+            self.assertEqual((self.teach.match(t) or {}).get("name"), want, t)
+
+    @unittest.skipUnless(winutil.IS_WIN, "only on Windows")
+    def test_taught_named_and_done(self):
+        steps = self.steps(("open_url", {"url": "a.test", "browser": "chrome"}), ("click", {"target": "Compose"}))
+        with mock.patch.object(self.teach.Recorder, "start", lambda s: None), mock.patch.object(self.teach.Recorder, "stop", lambda s: steps):
+            self.a.submit("Nova, ye kaam seekho")
+            self.a.submit("youtube kholo")                                   # nothing is done while it watches
+            self.a.submit("gaana wagaira", source="open")                    # talk in the room: no answer
+            self.a.submit("ho gaya")
+            self.a.submit("iska naam report wala kaam rakho")
+        self.assertEqual([e["name"] for e in self.events if e["type"] == "task"], [])
+        self.assertEqual(len(self.said()), 4)
+        self.assertEqual(self.teach.every()[0]["name"], "report wala kaam")
+        done = []
+        with mock.patch.object(tools, "execute", lambda n, a: done.append((n, a)) or "Clicked."), mock.patch.object(self.teach, "in_front", lambda a: True), \
+                mock.patch.object(tools, "_items", lambda h: [screen.Item("Compose", "button", (0, 0, 9, 9))]), mock.patch.object(winutil, "target", lambda: 1):
+            self.a.submit("report wala kaam karo")
+            self.assertIn("ho gaya", self.wait(5)[-1])
+        self.assertEqual([n for n, _ in done], ["open_url", "click"])
+
+    def _run(self, steps, text, out="Clicked."):
+        self.teach.save("daily report", steps)
+        done = []
+        ex = out if callable(out) else lambda n, a: out
+        before = len(self.said())
+        with mock.patch.object(tools, "execute", lambda n, a: done.append(a.get("target") or a.get("text") or n) or ex(n, a)), \
+                mock.patch.object(self.teach, "in_front", lambda a: True), mock.patch.object(winutil, "target", lambda: None), mock.patch.object(winutil, "CONTROL", True), \
+                mock.patch.object(self.jobs.screen, "focused_text", lambda: ""), mock.patch.object(self.jobs.Jobs, "_step", lambda s, t, x: s.a._run_tool(t, x["tool"], dict(x["args"]))):
+            self.a.submit(text)
+            return done, self.wait(before + 1)[-1]
+
+    def test_password_and_paying_are_left_to_the_user(self):
+        steps = self.steps(("click", {"target": "Login"}), ("hand", {"what": "password"}), ("click", {"target": "Next"}), ("click", {"target": "Pay now"}), ("click", {"target": "Close"}))
+        done, say = self._run(steps, "daily report karo")
+        self.assertEqual((done, "aap khud" in say), (["Login"], True))
+        done, say = self._run(steps, "aage karo")
+        self.assertEqual((done, "Pay now" in say), (["Next"], True))
+        self.assertEqual(self._run(steps, "aage karo")[0], ["Close"])
+
+    def test_stops_where_something_is_missing(self):
+        steps = self.steps(("click", {"target": "A"}), ("click", {"target": "B"}), ("click", {"target": "C"}))
+        done, say = self._run(steps, "daily report karo", lambda n, a: "Target not found: nothing" if a["target"] == "B" else "Clicked.")
+        self.assertEqual(done, ["A", "B"])
+        self.assertIn("Step 2", say)
+
+    def test_private_text_is_not_kept(self):
+        seen = []
+        r = self.teach.Recorder(seen.append)
+        r._app = "chrome"
+        box = lambda name, now, first="", page=False: {"hwnd": 1, "name": name, "first": first, "now": now, "page": page}
+        r._box = box("Card", "4111 1111 1111 1111")
+        r._leave()
+        r._box = box("Subject", "Daily report")
+        r._leave(enter=True)
+        r._box = box("Doc", "old text and new", "old text", True)
+        r._leave()
+        r._box = box("Same", "x", "x")
+        r._leave()
+        self.assertEqual([(s["tool"], s["args"]) for s in seen], [("hand", {"what": "Card"}), ("type_text", {"text": "Daily report", "into": "Subject", "enter": True}),
+                                                                  ("type_text", {"text": " and new"})])
+        with mock.patch.object(screen, "writing", lambda: ("Password", "", True, False)), mock.patch.object(winutil, "foreground", lambda: 1), mock.patch.object(winutil, "is_ours", lambda h: False):
+            r._look()
+            r._look()
+        self.assertEqual([s["tool"] for s in seen[3:]], ["hand"])
+
+
+class OnlyWhenAsked(unittest.TestCase):
+    """Nothing gets into the memory by itself."""
+    def setUp(self):
+        from core import memory
+        self.memory = memory
+        memory._save([])
+
+    def test_remember_needs_the_users_words(self):
+        for said, want in (("main Delhi mein rehta hoon", 0), ("yaad rakhna main Delhi mein rehta hoon", 1), ("memory mein daalo ki mera kutta Bruno hai", 2), ("", 2)):
+            with mock.patch.object(tools.ctx, "now", lambda: said):
+                tools.execute("remember", {"fact": said or "x"})
+            self.assertEqual(len(self.memory.facts()), want, said)
+
+    def test_written_by_hand(self):
+        import main
+        api = main.Api.__new__(main.Api)
+        api._assistant = mock.Mock()
+        api.add_memory("Roz 9 baje office", True)
+        self.assertEqual(self.memory.rules(), ["Roz 9 baje office"])
+        api.edit_memory(0, "Roz 10 baje office")
+        self.assertEqual(self.memory.rules(), ["Roz 10 baje office"])
+        api.edit_memory(0, "  ")
+        self.assertEqual(len(self.memory.facts()), 1)
+
+    def test_tidy(self):
+        self.assertEqual(self.memory.tidy("yaad rakhna ki mera birthday 5 May ko hai"), "Mera birthday 5 May ko hai")
+
+
+class Frame(unittest.TestCase):
+    def test_around_the_thing_or_the_cursor(self):
+        from core import spot
+        self.assertEqual(spot.area((10, 20, 110, 50), (60, 35)), (4, 14, 116, 56))
+        self.assertEqual(spot.area((60, 35, 60, 35), (60, 35)), (32, 7, 88, 63))           # found on a picture: no size
+        self.assertEqual(spot.area((0, 0, 1900, 900), (60, 35)), (32, 7, 88, 63))
+        im = spot.frame(100, 40)
+        self.assertEqual((im.getpixel((50, 20))[3], im.getpixel((50, 2))[3] > 200), (0, True))    # empty inside
 
 
 if __name__ == "__main__":

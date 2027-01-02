@@ -181,8 +181,14 @@ def place_command(text: str, nick: str = "") -> str | None:
     return "-".join(p for p in (y, x) if p) or "center"
 
 
-_KEEP = re.compile(r"\byaad rakh(?!a hai|e ho|i hai)|\bremember (?:this|that)\b|\b(?:aage|aaj) se\b.*\b(?:mat|nahi|na|hamesha|"
-                   r"karna|bolna|rakhna|kholna|dena|karo)\b|\bfrom now on\b|याद रख")
+_KEEP = re.compile(r"\byaad (?:rakh|kar l)(?!a hai|e ho|i hai)|\bremember (?:this|that|my|i)\b|\b(?:aage|aaj) se\b.*\b(?:mat|nahi|na|hamesha|"
+                   r"karna|bolna|rakhna|kholna|dena|karo)\b|\bfrom now on\b|याद रख|\bmemory (?:mein|me|main|par) .*(?:daal|dal|add|save|likh|rakh)|"
+                   r"\b(?:save|add|put) .*\b(?:to|in) (?:your )?memory\b|\bnote kar\b|\bbhool(?:na)? mat\b|\bbhulna mat\b|\bmat bhool")
+_CALL_ME = re.compile(r"\b(?:mujhe|mujhko|mereko) .{1,30}? (?:bulao|bulana|bulaya|bola|bolo|bolna|kaho|kehna|kaha)\b|\bcall me\b|\bmera naam\b")
+
+
+def names_himself(text: str) -> bool:
+    return bool(_CALL_ME.search(_plain(text)))
 
 
 def to_keep(text: str) -> bool:

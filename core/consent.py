@@ -23,7 +23,7 @@ _DO = (r"kar|karo|kr|kro|kijiye|do|de|dena|jao|aao|open|click|press|tap|dabao|da
 _ANY = "|".join((_CLOSE, _DELETE, _SEND, _MONEY, _WRITE, _RUN, _SHELL, r"search|dhoond|login|scroll|select|chun|lagao"))
 
 _NEEDS = {
-    "DRAFT MAIL": rf"{_SEND}|{_WRITE}|mail|draft|ड्राफ्ट|मेल", "REMEMBER": r"yaad|remember|aage se|hamesha|humesha|always|never|note|save|mat |don.?t|naam|name|bula|call me|याद",
+    "DRAFT MAIL": rf"{_SEND}|{_WRITE}|mail|draft|ड्राफ्ट|मेल", "TASK": r"kaam|task|roz|daily|har |yaad|remind|todo|list|baje|add|काम|रोज|याद", "REMEMBER": r"yaad|remember|aage se|hamesha|humesha|always|never|note|save|mat |don.?t|naam|name|bula|call me|याद",
     "CLOSE APPLICATION": _CLOSE, "DELETE": _DELETE, "SEND WHATSAPP": _SEND,
     "SHUTDOWN COMPUTER": r"shut ?down|band|off|शटडाउन|बंद", "RESTART COMPUTER": r"restart|reboot|dobara|रीस्टार्ट",
     "SLEEP COMPUTER": r"sleep|sula|so ja|hibernate|स्लीप",
@@ -97,6 +97,10 @@ def told(detail: str, reply: str) -> bool:
     site = re.match(r"https?://([^/?#]+)", line)
     words = [site.group(1).removeprefix("www.")] if site else re.findall(r"[\w@.-]*\w", line.removeprefix("to: "))
     return any(len(w) > 2 and w in reply.lower() for w in words)
+
+
+def pays(title: str, detail: str) -> bool:
+    return title == "CLICK" and bool(_LABELS[0][0].search(detail.split("\n")[0]))
 
 
 def vague(title: str, detail: str) -> bool:

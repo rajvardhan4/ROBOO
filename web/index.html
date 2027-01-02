@@ -142,6 +142,29 @@
         </div>
         <div id="vMsg" class="hint"></div>
       </div>
+      <div class="f span2 settings-only" data-sec="listen">Words it hears wrong
+        <div class="keyrow"><input id="wHeard" maxlength="40" placeholder="What it hears, e.g. flood"><input id="wMeant" maxlength="60" placeholder="What you say, e.g. Claude">
+          <button type="button" class="ghost" onclick="NX.addWord()">Add</button></div>
+        <div id="wMsg" class="hint">You can also say it: "Maine Claude bola tha".</div>
+        <div id="wordList" class="memlist"></div>
+      </div>
+      <div class="f span2 settings-only" data-sec="jobs">Teach a job by doing it once
+        <div class="keyrow"><input id="jName" maxlength="40" placeholder="Name, e.g. subah wala kaam">
+          <button type="button" class="ghost" id="jTeach" onclick="NX.teachJob()">Start teaching</button></div>
+        <div class="hint" id="jHint">It gets small and watches while you do the job. Say "ho gaya" at the end. Later say the name and "karo". Passwords are never saved: it stops there and you type them.</div>
+        <div id="jobList" class="memlist"></div>
+      </div>
+      <div class="f span2 settings-only" data-sec="jobs">Daily tasks
+        <div class="keyrow"><input id="tText" maxlength="200" placeholder="Task, e.g. report bhejna">
+          <select id="tRepeat"><option value="daily">Every day</option><option value="weekdays">Mon to Fri</option><option value="once">Once</option></select>
+          <input id="tAt" type="time" title="Time (optional)"><button type="button" class="ghost" onclick="NX.addTask()">Add</button></div>
+        <label class="tog"><input type="checkbox" id="tRun"><span></span>It does this itself at that time (write it as you would say it)</label>
+        <div id="tMsg" class="hint">Read out when you open it for the first time in the day.</div>
+        <div id="taskList" class="memlist"></div>
+      </div>
+      <div class="f span2 settings-only toggles" data-sec="look">
+        <label class="tog"><input type="checkbox" id="fClicks"><span></span>Show a thin frame around what it clicks</label>
+      </div>
       <div class="f span2 settings-only" data-sec="look">Look
         <div class="themes" id="themes"></div>
       </div>
@@ -174,7 +197,9 @@
 <section id="memory" class="overlay">
   <div class="memory-card">
     <div class="ph"><b>Memory</b><button class="ghost" onclick="NX.closeMemory()">Close</button></div>
-    <div class="kicker">Everything your assistant remembers about you. Delete anything.</div>
+    <div class="kicker">Only what you asked it to remember, or wrote here. Click a line to change it.</div>
+    <div class="keyrow memadd"><input id="mFact" maxlength="400" placeholder="Something it should remember"><button type="button" class="ghost" onclick="NX.addMem()">Add</button></div>
+    <label class="tog"><input type="checkbox" id="mAlways"><span></span>A rule: always do it this way</label>
     <div id="memList" class="memlist"></div>
   </div>
 </section>

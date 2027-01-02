@@ -134,6 +134,12 @@ def _say(name: str, a: dict, out: str) -> tuple | None:
     if name == "set_reminder":
         m = get("minutes").removesuffix(".0")
         return (f"{m} minute ka reminder", "laga", "laga diya"), ("Setting", "set", "set", f"a reminder in {m} minutes")
+    if name == "tasks":
+        x = {"add": ("list mein", "daal", "daal diya", "Adding", "added", "add"), "done": ("poora mark", "kar", "kar diya", "Ticking off", "ticked off", "tick off"),
+             "remove": ("list se", "hata", "hata diya", "Removing", "removed", "remove")}.get(get("action"))
+        m = re.match(r"(?:Added|Removed|Done for today): (.+?)(?: \((?:once|daily|[a-z,]+)[^)]*\))?\.$", out)
+        what = _name(m.group(1) if m else get("task"))
+        return x and ((f"'{what}' {x[0]}", x[1], x[2]), (x[3], x[4], x[5], f"'{what}'"))
     if name == "remember":
         return ("ye baat yaad", "rakh", "rakh li"), ("Saving", "saved", "save", "that")
     if name == "forget":

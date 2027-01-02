@@ -172,6 +172,54 @@ def focused_text() -> str | None:
         return None
 
 
+def under(x: int, y: int) -> Item | None:
+    """The thing that can be pressed at this place of the screen."""
+    import ctypes.wintypes
+    try:
+        _, ui = _uia()
+        e, walk = ui.ElementFromPoint(ctypes.wintypes.POINT(x, y)), ui.ControlViewWalker
+        for _ in range(7):                       # the text on a button belongs to the button
+            if not e:
+                return None
+            role, name = ROLES.get(e.CurrentControlType), re.sub(r"\s+", " ", e.CurrentName or "").strip()
+            if role and (name or role == "text box"):
+                r = e.CurrentBoundingRectangle
+                return Item(name[:120], role, (r.left, r.top, r.right, r.bottom))
+            e = walk.GetParentElement(e)
+    except Exception:
+        pass
+    return None
+
+
+def writing() -> tuple[str, str, bool, bool] | None:
+    """(name, what is in it, is it a password box, a page of text?) of the box the cursor is in. A password is never read."""
+    try:
+        _, ui = _uia()
+        e = ui.GetFocusedElement()
+        if e.CurrentIsPassword:
+            return e.CurrentName or "", "", True, False
+        kind = e.CurrentControlType
+        if kind not in (50004, 50003, 50030) or not e.GetCurrentPropertyValue(30043) or e.GetCurrentPropertyValue(30046):
+            return None                          # no box, does not say, or only for reading
+        return re.sub(r"\s+", " ", e.CurrentName or "").strip()[:120], str(e.GetCurrentPropertyValue(30045) or ""), False, kind == 50030
+    except Exception:
+        return None
+
+
+def address(hwnd) -> str:
+    """What stands in the address bar of a browser window."""
+    try:
+        mod, ui = _uia()
+        found = ui.ElementFromHandle(hwnd).FindAll(mod.TreeScope_Descendants, ui.CreatePropertyCondition(_TYPE, 50004))
+        for i in range(min(found.Length, 40)):
+            e = found.GetElement(i)
+            if re.search(r"address and search|search bar|address bar|or enter address|omnibox", e.CurrentName or "", re.I):
+                return str(e.GetCurrentPropertyValue(30045) or "")
+    except Exception:
+        pass
+    return ""
+
+
 if sys.platform == "darwin":                     # the same questions, answered by the Mac's Accessibility interface
     from core import mac
     from core.mac import focused, focused_text, password_box, show_tab, tabs  # noqa: F401

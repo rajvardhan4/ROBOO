@@ -47,6 +47,24 @@ def remove(text: str) -> int:
         return len(items) - len(keep)
 
 
+_ASKING = re.compile(r"^(?:raj,? )?(?:(?:please|ye|yeh|ab|aur|haan|suno) )*(?:(?:hamesha )?yaad rakh(?:na|o|iye|iyega)|remember(?: that)?|note kar(?:o| lo)|memory (?:mein|me) (?:daalo|dalo|add karo|save karo))"
+                     r"(?: ki| that|,|:)*\s+", re.I)
+
+
+def tidy(text: str) -> str:
+    """"Yaad rakhna ki mera birthday 5 May ko hai" -> what is to be remembered."""
+    t = _ASKING.sub("", " ".join(text.split()))
+    return t[:1].upper() + t[1:] if t else text
+
+
+def change(i: int, fact: str) -> None:
+    with _lock:
+        items = _load()
+        if 0 <= i < len(items) and fact.strip():
+            items[i]["fact"] = fact.strip()[:400]
+            _save(items)
+
+
 def delete_index(i: int) -> None:
     with _lock:
         items = _load()

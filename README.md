@@ -88,11 +88,24 @@ still knows what you talked about before; if it was closed in the middle of a jo
 
 "Khud ko band karo" or "band ho jao" closes ROBOO ("band karo" alone only stops what it is doing).
 
-## Skills (35)
+## Skills (36)
 
 Open or close apps, open websites, web search, play YouTube, weather, system status, volume,
 brightness, media keys, lock/sleep/shutdown/restart, type text, keyboard shortcuts, look at the
 screen (vision), **click anything on screen, drag things and sliders, scroll, switch windows**, list/read/write/open/**move/copy/rename/delete files**, send WhatsApp, reminders, and long-term memory.
+
+## Your day, your jobs, your words
+
+- **Daily tasks.** "Roz subah report bhejni hai", "kal Anup ko call karna hai shaam 5 baje". The first time you open ROBOO in a day it reads
+  them out; what is not done stays for the next day. "Aaj ke kaam batao", "report wala kaam ho gaya". Closed by voice in the evening, it says what is left.
+- **Things at a time.** "Roz 10 baje Gmail kholna": ROBOO does it itself. The PC and ROBOO have to be running; later than ten minutes it only tells you.
+- **Teach a job by doing it once** (Windows). "Ye kaam seekho", do it, "ho gaya", give it a name. "Subah wala kaam karo" then repeats it without
+  the AI. It remembers names of buttons and boxes, not places, so it goes on working when things move; after a redesign teach it again.
+  It learns clicks, text in boxes, pages, apps, Enter and Ctrl+S/N/P; not dragging, drawing or games. Passwords are never read: there, and
+  before a button that pays, it stops for you ("aage karo" goes on). If something is missing it stops and says where.
+- **Words it hears wrong.** "Maine Claude bola tha" corrects the last request, does it, and is remembered.
+- **Memory** holds only what you asked it to remember or wrote yourself (Settings > You and me > Memory).
+- **A thin frame** shows what it clicks (Windows; off in Settings > Look and speed).
 
 ## Speed
 
@@ -152,7 +165,8 @@ This makes tricks much harder, not impossible, and ROBOO can mishear you: keep a
 | The text of spoken replies | Microsoft (edge-tts voices), or ElevenLabs when you gave its key |
 | Searches, city names | DuckDuckGo, YouTube, wttr.in |
 
-The chat, memory and reminders are plain files in `data/`. **RESET** deletes the chat.
+The chat, memory, reminders, tasks, taught jobs and corrected words are plain files in `data/`. A taught job contains the text you typed while
+teaching, except passwords and what looks like a code or card number. **RESET** deletes the chat.
 
 ## How it is built
 
@@ -161,6 +175,9 @@ main.py              pywebview window + JS bridge (Api) + Assistant (turn loop)
 core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessions + tool loop
 core/tools.py        the 35 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
+core/plan.py         daily tasks and timed jobs;  core/words.py  corrected words
+core/teach.py        watches a job and keeps its steps;  core/jobs.py  talks about it and repeats it
+core/spot.py         the frame around what is clicked
 core/memory.py       long-term facts (data/memory.json)
 core/config.py       settings (config/settings.json); core/secret.py encrypts the key
 core/screen.py       finds buttons and links by name (Windows UI Automation)
