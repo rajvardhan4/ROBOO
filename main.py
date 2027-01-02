@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 
 def _unblock_bundle() -> None:
@@ -62,7 +62,7 @@ os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 import psutil
 import webview
 
-from core import (agenda, config, consent, dock, eleven, eyes, fast, hindi, history, jobs, mail, memory, plan, pointer, providers, reminders, screen, spot, teach,
+from core import (agenda, config, consent, dock, eleven, eyes, fast, habits, hindi, history, jobs, mail, memory, plan, pointer, providers, reminders, screen, spot, teach,
                   tell, tools, voice, voiceid, winutil, words)
 from core.config import RES_DIR
 from core.guard import Stopped, guard, mouse
@@ -288,6 +288,9 @@ class Turn:
         self.cut = False                       # the user talked over the answer
         self.known: bool | None = True         # None: the voice was too short to be recognised as the user's
         self.exact = ""                        # said as it is, not judged as the AI's words
+        self.meant = text                      # the request, with what was heard wrong put right
+        self.learned = False                   # done without the AI, as it was always done before
+        self.answers = False                   # it answers a question of ROBOO: no request by itself
         self.taken = ""                        # the user took over: "mouse" or "esc"
         self.unopened = 0.0                    # when something failed to open
         self.fresh = False                     # first words of a new conversation
@@ -324,6 +327,7 @@ class Turn:
         return self.open and self.reply.strip(" .") == "SKIP"
 
 
+_WRONG = re.compile(r"\b(?:galat|wrong|(?:ye|yeh|wo|woh|aisa|isko) nahi|nahi (?:ye|yeh|bola|kaha|chahiye|karna|kholna)|not (?:that|this)|mat karo|mat kholo)\b|^nahi+n?[.! ]*$")
 _RESUME = re.compile(r"\b(pehle|pahle|pichh?l\w*|adh(?:oo|u)r\w*|wahi|baaki|baki|continue|resume|finish)\b")
 
 
@@ -345,6 +349,8 @@ class Assistant:
         self._stranger_s: dict[tuple, str] = {}  # those asked for after a mail was read: a yes counts only if they were named
         self._allowed: set[tuple] = set()
         self._last = ("", 0.0)                     # the request before, and when: "maine Claude bola tha" is about it
+        self._habit: tuple | None = None           # (what was offered, the question, when): "roz 10 baje khud kar doon?"
+        self._noted = ("", 0.0)                    # the request that was learned from last
         self._did = ""                             # what the last turn did, if it only did something
         self._early: Turn | None = None            # started during a pause, waiting to hear that it was the end
         self.barged: str | None = None             # the speech the user is talking over
@@ -639,7 +645,8 @@ class Assistant:
 
     @staticmethod
     def _empty(turn: Turn, reply: str) -> bool:
-        return re.fullmatch(r"[\s.!]*(DONE[\s.!]*)*", reply or "") is not None \
+        call = re.fullmatch(r"\W*(\w+)\(.*\)\W*", (reply or "").strip(), re.S)      # the call written out instead of made
+        return (re.fullmatch(r"[\s.!]*(DONE[\s.!]*)*", reply or "") is not None or bool(call) and call[1] in tools._REGISTRY) \
             and all(n in fast.READ_ONLY for n, _, _ in turn.tools)
 
     @staticmethod
@@ -701,7 +708,7 @@ class Assistant:
             if fast.failed(out):
                 return out.removeprefix("Failed: ") if out.startswith("Failed: ") else self._report(turn)
             return "DONE"
-        job = self.jobs.run(turn, text)
+        job = self._habit_answer(turn, text) or self.jobs.run(turn, text)
         if job:
             return job
         if plan.asked(text):
@@ -715,20 +722,73 @@ class Assistant:
             done = self._press(turn, text)       # something that can be seen right now
             if done:
                 return done
-        # a standing instruction may change what to do
-        if not steps or any(memory.concerned(text, n) for n, _ in steps):
+        if not steps and self.cfg.get("learn", True):
+            steps = habits.known(text, self.cfg.get("nickname", "")) or []
+            turn.learned = bool(steps)
+        # a standing instruction may change what to do; what was learned has followed them already
+        if not steps or not turn.learned and any(memory.concerned(text, n) for n, _ in steps):
             return None
         for name, args in steps[:-1]:
             out = self._run_tool(turn, name, args)
             if fast.failed(out):
-                return self._report(turn)
+                return self._unlearn(turn, text) if turn.learned else self._report(turn)
         name, args = steps[-1]
         out = self._run_tool(turn, name, args)
+        if turn.learned and fast.failed(out):
+            return self._unlearn(turn, text)
         if name == "click" and "not found" in out:
             turn.tools = []                      # nothing happened: the AI can work out what is meant
             return None
         return fast.aloud(self._tongue(text), name, args) if not fast.failed(out) and name == "power" and args.get("action") != "lock" \
             else "DONE"
+
+    # -- learning from use (core/habits.py) ------------------------------------
+    def _unlearn(self, turn: Turn, text: str) -> None:
+        """What was learned does not work any more: the AI finds out how it goes now."""
+        habits.forget(text, self.cfg.get("nickname", ""))
+        turn.learned = False
+        self.emit("habits", {"habits": habits.listed()})
+
+    def _learn(self, turn: Turn) -> str:
+        """A request was done. Learn from it; returns a question for the user, or ""."""
+        self._habit, ctx, nick = None, tools.ctx, self.cfg.get("nickname", "")
+        if (not self.cfg.get("learn", True) or not turn.quiet or turn.known is not True or turn.source == "timer" or turn.answers or turn.resumes
+                or turn.exact or ctx.outside or ctx.stranger or consent.no(turn.meant)):
+            return ""                            # with something to tell it was more than the steps
+        calls = [c for c in turn.tools if c[0] != "wait"]
+        if ctx.private and any(re.search(r"[?#]|/[^/]{40,}", str(a.get("url", ""))) for _, a, _ in calls):
+            return ""                            # something that was read may be in that address
+        instant = not turn.learned and bool(fast.steps(turn.meant, self.cfg))
+        self._noted = turn.meant, time.time()
+        if habits.note(turn.meant, calls, nick, instant, turn.learned):
+            self.emit("task", {"id": uuid.uuid4().hex[:6], "name": "learned", "status": "done", "detail": turn.meant,
+                               "say": "Ye seekh liya, ab turant hoga" if self.hinglish or fast._hinglish(self.cfg) else "Learned: this will be instant now"})
+        self.emit("habits", {"habits": habits.listed()})
+        offer = None if self._offers else habits.offer(turn.meant, nick)
+        if not offer:
+            return ""
+        will = "dungi" if voice.is_female(self.cfg.get("voice", "")) else "dunga"
+        days = "Somvaar se Shukravaar" if offer["repeat"] == "weekdays" else "roz"
+        ask = f"Ye aap aksar isi time karte ho. {days[:1].upper() + days[1:]} {plan.clock(offer['at'], True)} khud kar doon?"
+        self._habit = {**offer, "will": f"Theek hai, {days} {plan.clock(offer['at'], True)} khud kar {will}. Settings se hata sakte ho."}, ask, time.time()
+        return ask
+
+    def _habit_answer(self, turn: Turn, text: str) -> str | None:
+        """The answer to "roz 10 baje khud kar doon?". Anything but a plain yes or no is for the AI."""
+        offered = self._habit
+        if not offered or time.time() - offered[2] > 120 or len(text.split()) > 4 or re.search(r"\d", text):
+            return None
+        if not (consent.no(text) or consent.yes(text)):
+            return None
+        if not self.may_begin(turn):             # "haan" and a pause: "haan, 9 baje" may still come
+            raise Cancelled
+        offer, turn.exact = offered[0], "habit"
+        if consent.no(text):
+            habits.refuse(offer["key"])
+            return "Theek hai, ye dobara nahi poochunga." if not voice.is_female(self.cfg.get("voice", "")) else "Theek hai, ye dobara nahi poochungi."
+        plan.add(offer["text"], offer["repeat"], (date.today() + timedelta(1)).isoformat(), offer["at"], True)     # today it is done
+        self.emit("tasks", {"tasks": plan.today(), "every": plan.every()})
+        return offer["will"]
 
     def _press(self, turn: Turn, text: str) -> str | None:
         """"Is link par jao", "Temple Run 2 khelo": on the screen already, so click it without asking the AI."""
@@ -881,6 +941,7 @@ class Assistant:
                          and (w not in self._stranger_s or consent.told(self._stranger_s[w], told))
                          } if consent.yes(turn.text) else set()
         asked = last and last[0]["role"] == "assistant" and "?" in last[0]["text"] and not turn.fresh
+        turn.answers = bool(asked)
         self._said = (f"{self._said} {turn.text}" if asked else turn.text)[-600:]
         if self.unfinished and (_RESUME.search(hindi.romanise(turn.text).lower()) or (not history.session() and consent.yes(turn.text))):
             turn.resumes = True                  # those words of the user count again
@@ -905,7 +966,7 @@ class Assistant:
         """A complete everyday command: no need to wait whether more comes."""
         text = words.fix(text)
         nick = self.cfg.get("nickname", "")
-        return bool(fast.steps(text, self.cfg) or fast.clock(text, self.cfg)) or fast.asks_done(text, nick) \
+        return bool(fast.steps(text, self.cfg) or fast.clock(text, self.cfg) or self.cfg.get("learn", True) and habits.known(text, nick)) or fast.asks_done(text, nick) \
             or fast.stop_command(text, nick) or fast.quit_command(text, nick)
 
     def _for_me(self, text: str, pressed: bool, others: list | tuple) -> tuple[str, str] | None:
@@ -1115,6 +1176,7 @@ class Assistant:
         if not found or words.add(*found):
             return None
         self.emit("words", {"words": words.every()})
+        habits.forget(last, self.cfg.get("nickname", ""))      # what was heard then was not what was meant
         fixed = words.corrected(last, *found) if time.time() - at < 120 else ""
         if not fixed or fixed == last:
             turn.exact = "word"
@@ -1224,7 +1286,9 @@ class Assistant:
                 self.emit("chat", {"role": "assistant", "text": "Rok diya."})
                 self.speech_over()
                 continue
-            history.add(turn.text, turn.reply)
+            question = self._learn(turn)
+            whole = f"{turn.reply} {question}".strip()
+            history.add(turn.text, whole)
             self._did = self._report(turn, call=False) if turn.quiet else ""
             if turn.resumes or (len(turn.text.split()) < 5 and consent.no(turn.text)):
                 self.unfinished = []
@@ -1239,8 +1303,10 @@ class Assistant:
                 speech.feed(turn.reply)
             elif turn.reply not in re.sub(r"\s+", " ", speech.shown):
                 speech.feed("\n" + turn.reply)    # not streamed: an instant command or an error
+            if question:
+                speech.feed(" " + question)
             spoken = speech.end()                # flushes the last words into the live message
-            self.emit("chat", {"role": "assistant", "text": turn.reply})
+            self.emit("chat", {"role": "assistant", "text": whole})
             if spoken:
                 self.state("SPEAKING")           # the page reports back when it is done
             else:
@@ -1276,8 +1342,13 @@ class Assistant:
 
     def _do_turn(self, turn: Turn, text: str) -> None:
         try:
+            noted, at = self._noted
+            if time.time() - at < 60 and _WRONG.search(hindi.romanise(text).lower()):
+                habits.forget(noted, self.cfg.get("nickname", ""))     # that was not what was meant
+            offered = self._habit
             fixed = self._corrected(turn, text)
             self._last, text = (fixed or text, time.time()), fixed or text
+            turn.meant = text
             reply = "Theek hai, ab se sahi samjhungi." if fixed == "" and voice.is_female(self.cfg.get("voice", "")) else \
                 "Theek hai, ab se sahi samjhunga." if fixed == "" else self._instant(turn, text)
             if not reply and not config.is_configured(self.cfg):
@@ -1289,6 +1360,9 @@ class Assistant:
                 heard = "(heard without your name) " if turn.open else ""
                 if turn.tools:                   # tried without the AI just now
                     heard += f"(already tried for this: {'; '.join(f'{n} {a} -> {o[:160]}' for n, a, o in turn.tools)}) "
+                if offered and time.time() - offered[2] < 120:
+                    o = offered[0]
+                    heard += f"(you just asked about \"{o['text']}\", {o['repeat']} at {o['at']}: \"{offered[1]}\") "
                 if turn.fresh:
                     heard = "(a new conversation starts) " + heard
                 if turn.others:
@@ -1528,7 +1602,7 @@ class Api:
             "presets": {k: {"label": v["label"], "base": v["base"], "model": v["model"]}
                         for k, v in providers.PRESETS.items()},
             "voices": voice.VOICES, "languages": voice.LANGUAGES,
-            "routines": teach.listed(), "tasks": plan.every(), "words": words.every(), "can_teach": winutil.IS_WIN,
+            "routines": teach.listed(), "tasks": plan.every(), "habits": habits.listed(), "words": words.every(), "can_teach": winutil.IS_WIN,
             "memory": memory.facts(), "chat": history.session(), "version": config.VERSION,
             "mic": {"ok": self._assistant.listener.ok,
                     "device": self._assistant.listener.device_name},
@@ -1809,6 +1883,10 @@ class Api:
     def delete_task(self, tid):
         plan.remove(str(tid))
         return plan.every()
+
+    def forget_habit(self, key):
+        habits.forget(str(key))
+        return habits.listed()
 
     def greet(self):
         threading.Thread(target=self._assistant.welcome, daemon=True).start()

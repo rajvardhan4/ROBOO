@@ -18,6 +18,7 @@ const MOCK = {
       voices: [["en-IN-PrabhatNeural", "Prabhat - English (India), male"]], languages: [["en-IN", "English (India)"]],
       can_teach: true, words: { flood: "Claude" }, tasks: [{ id: "x", text: "report bhejna", repeat: "daily", at: "10:00", run: false }],
       routines: [{ name: "subah wala kaam", made: "2027-01-02", steps: ["mail.google.com kholna", "Compose dabana", "Subject mein \"Report\" likhna"] }],
+      habits: [{ key: "a", text: "office wali sheet kholo", n: 3, of: 3, ready: true, days: 3 }, { key: "b", text: "subah wale bhajan chalao", n: 1, of: 3, ready: false, days: 1 }],
       memory: [{ fact: "Likes lofi music while coding", at: "2026-09-30" }], mic: { ok: true, device: "Mock mic" }, tools: [],
       modes: { low: "LOW", medium: "MEDIUM", fast: "FAST", superfast: "SUPER FAST" } };
   },
@@ -48,7 +49,7 @@ const MOCK = {
   async speech_done() { NX.on({ type: "state", state: "IDLE" }); },
   async barge() {}, async clear_chat() {}, async delete_memory() { return []; }, async add_memory(f) { return [{ fact: f, at: "2027-01-02" }]; }, async edit_memory(i, f) { return [{ fact: f, at: "2027-01-02" }]; },
   async add_word(h, m) { return h && m ? { ok: true, words: { [h]: m } } : { ok: false, error: "Dono shabd likho.", words: {} }; }, async delete_word() { return {}; }, async teach() {}, async delete_routine() { return []; },
-  async add_task(t, r, at, run) { return { ok: true, tasks: [{ id: "a", text: t, repeat: r, at, run }] }; }, async delete_task() { return []; }, async greet() {},
+  async add_task(t, r, at, run) { return { ok: true, tasks: [{ id: "a", text: t, repeat: r, at, run }] }; }, async delete_task() { return []; }, async forget_habit() { return []; }, async greet() {},
   async stats() {
     const r = () => Math.random() * 100;
     return { cpu: 20 + Math.random() * 40, cores: Array.from({ length: 12 }, r), ram: 63, ram_used: 10.1, ram_total: 16, disk: 71, up: Math.random() * 90e3, down: Math.random() * 600e3, procs: 312, battery: 84, plugged: true, uptime: 49000 };
@@ -89,6 +90,7 @@ const NX = {
       case "hotkey": if (!document.querySelector(".overlay.show")) this.micPress(); break;
       case "routines": if (this.st) { this.st.routines = ev.routines; this.renderJobs(); } break;
       case "tasks": if (this.st) { this.st.tasks = ev.every; this.renderJobs(); } break;
+      case "habits": if (this.st) { this.st.habits = ev.habits; this.renderHabits(); } break;
       case "words": if (this.st) { this.st.words = ev.words; this.renderWords(); } break;
       case "memory": if (this.st) { this.st.memory = ev.facts; this.renderMemory(); } break;
       case "mode": this.activeModel = null; this.showMode(ev.mode); break;
@@ -435,7 +437,15 @@ const NX = {
     const rep = { once: "once", daily: "every day", "mon,tue,wed,thu,fri": "Mon to Fri" };
     $("taskList").innerHTML = (this.st.tasks || []).map((t) => this.row(t.text, [rep[t.repeat] || t.repeat, t.at, t.run ? "done by your assistant" : ""].filter(Boolean).join(" · "), t.id)).join("");
     this.dels("taskList", async (i) => { this.st.tasks = await this.api.delete_task(i); this.renderJobs(); });
+    this.renderHabits();
   },
+  renderHabits() {
+    const list = this.st.habits || [];
+    $("habitList").innerHTML = list.map((h) => this.row(h.text, h.ready ? "instant" : `learning ${h.n} of ${h.of}`, h.key)).join("") || `<div class="empty">Nothing yet. It learns while you use it.</div>`;
+    $("habitAll").style.display = list.length ? "" : "none";
+    this.dels("habitList", async (k) => { this.st.habits = await this.api.forget_habit(k); this.renderHabits(); });
+  },
+  async forgetHabits() { this.st.habits = await this.api.forget_habit("*"); this.renderHabits(); },
   async teachJob() { $("setup").classList.remove("show"); this.pickTheme(this.st.config.theme); await this.api.teach($("jName").value.trim()); $("jName").value = ""; },
   async addTask() {
     const t = $("tText").value.trim(), at = $("tAt").value, run = $("tRun").checked, msg = $("tMsg"); msg.className = "hint bad";
@@ -553,7 +563,7 @@ const NX = {
     const c = this.st.config;
     $("fNick").value = c.nickname || ""; $("fNick").oninput();
     $("fUser").value = c.user_name || "";
-    $("fCall").value = c.call_me || ""; $("fText").checked = !!c.pill_text; $("fClicks").checked = c.show_clicks !== false; this.pickMode(c.mode);
+    $("fCall").value = c.call_me || ""; $("fText").checked = !!c.pill_text; $("fClicks").checked = c.show_clicks !== false; $("fLearn").checked = c.learn !== false; this.pickMode(c.mode);
     $("fDock").value = c.dock || ""; if ($("fDock").selectedIndex < 0) $("fDock").value = "";
     $("fKey").value = ""; $("fKey").placeholder = c.has_key ? `Saved key ${c.key_hint} — leave blank to keep` : "Paste any AI API key - Claude, Gemini, OpenAI, Groq, OpenRouter...";
     $("fProvider").value = c.provider || "anthropic";
@@ -786,7 +796,7 @@ const NX = {
       voice: this.voice || "en-IN-PrabhatNeural", language: $("fLang").value, theme: this.theme || "light",
     };
     if (this.settingsMode) { v.voice_enabled = $("fVoiceOn").checked; v.auto_listen = $("fAuto").checked;
-      v.call_me = $("fCall").value.trim(); v.pill_text = $("fText").checked; v.show_clicks = $("fClicks").checked; if (this.mode) v.mode = this.mode; if ($("fDock").value) v.dock = $("fDock").value; }
+      v.call_me = $("fCall").value.trim(); v.pill_text = $("fText").checked; v.show_clicks = $("fClicks").checked; v.learn = $("fLearn").checked; if (this.mode) v.mode = this.mode; if ($("fDock").value) v.dock = $("fDock").value; }
     const msg = $("setupMsg"); msg.className = "setup-msg";
     const need = (k) => this.settingsMode && this.section(k);       // show the page with the empty field
     if (!v.nickname) { need("you"); msg.textContent = "Give your assistant a nickname."; return $("fNick").focus(); }

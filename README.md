@@ -99,6 +99,10 @@ screen (vision), **click anything on screen, drag things and sliders, scroll, sw
 - **Daily tasks.** "Roz subah report bhejni hai", "kal Anup ko call karna hai shaam 5 baje". The first time you open ROBOO in a day it reads
   them out; what is not done stays for the next day. "Aaj ke kaam batao", "report wala kaam ho gaya". Closed by voice in the evening, it says what is left.
 - **Things at a time.** "Roz 10 baje Gmail kholna": ROBOO does it itself. The PC and ROBOO have to be running; later than ten minutes it only tells you.
+- **It learns from use.** Say the same thing three times with the same result and it then does it at once, without asking the AI (about 0.2 s
+  instead of 1.3 s in our test). Something you do on three days at about the same time: it asks once whether to do that by itself, and only
+  your "haan" makes it a daily task. Only opening and playing things is learned, never sending, deleting, typing or clicking. Say "galat" and it
+  forgets; see, delete or switch it off in Settings > Jobs and tasks. The AI model itself is not trained.
 - **Teach a job by doing it once** (Windows). "Ye kaam seekho", do it, "ho gaya", give it a name. "Subah wala kaam karo" then repeats it without
   the AI. It remembers names of buttons and boxes, not places, so it goes on working when things move; after a redesign teach it again.
   It learns clicks, text in boxes, pages, apps, Enter and Ctrl+S/N/P; not dragging, drawing or games. Passwords are never read: there, and
@@ -166,7 +170,8 @@ This makes tricks much harder, not impossible, and ROBOO can mishear you: keep a
 | Searches, city names | DuckDuckGo, YouTube, wttr.in |
 
 The chat, memory, reminders, tasks, taught jobs and corrected words are plain files in `data/`. A taught job contains the text you typed while
-teaching, except passwords and what looks like a code or card number. **RESET** deletes the chat.
+teaching, except passwords and what looks like a code or card number. What it learned from use (`data/habits.json`) also
+stays there. **RESET** deletes the chat.
 
 ## How it is built
 
@@ -176,6 +181,7 @@ core/providers.py    any-AI layer: Anthropic / Gemini / OpenAI-compatible sessio
 core/tools.py        the 35 skills, each a function + JSON schema
 core/voice.py        mic -> VAD -> speech recognition;  text -> edge-tts neural voice
 core/plan.py         daily tasks and timed jobs;  core/words.py  corrected words
+core/habits.py       what it learned from use: requests done without the AI, daily habits
 core/teach.py        watches a job and keeps its steps;  core/jobs.py  talks about it and repeats it
 core/spot.py         the frame around what is clicked
 core/memory.py       long-term facts (data/memory.json)

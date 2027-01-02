@@ -162,6 +162,12 @@
         <div id="tMsg" class="hint">Read out when you open it for the first time in the day.</div>
         <div id="taskList" class="memlist"></div>
       </div>
+      <div class="f span2 settings-only toggles" data-sec="jobs">What it learned by itself
+        <label class="tog"><input type="checkbox" id="fLearn"><span></span>Learn from how I use it</label>
+        <div class="hint">Say something three times with the same result, and it then does that at once, without asking the AI. Something you do at the same time on several days: it asks whether to do that by itself. Only opening and playing things, only on this computer.</div>
+        <div id="habitList" class="memlist"></div>
+        <button type="button" class="ghost" id="habitAll" onclick="NX.forgetHabits()">Forget all</button>
+      </div>
       <div class="f span2 settings-only toggles" data-sec="look">
         <label class="tog"><input type="checkbox" id="fClicks"><span></span>Show a thin frame around what it clicks</label>
       </div>

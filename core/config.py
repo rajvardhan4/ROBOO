@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core import secret
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 
 
 def base_dir() -> Path:
@@ -51,6 +51,7 @@ DEFAULTS: dict = {
     "dock": "bottom-right",    # where the small window sits (dock.SPOTS, or "x,y")
     "pill_text": False,        # write the steps beside the small window; otherwise it only speaks
     "show_clicks": True,       # a thin frame around what it presses (core/spot.py)
+    "learn": True,             # learn requests and habits from use (core/habits.py)
     "last_open": "",           # the day of the last start, for the greeting
     "mode": "fast",            # low | medium | fast | superfast  (see providers.MODES)
 }

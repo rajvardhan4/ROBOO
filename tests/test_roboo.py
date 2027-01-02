@@ -18,7 +18,7 @@ ROOT = Path(_tmp.name).resolve()
 config.CONFIG_DIR, config.CONFIG_FILE = ROOT / "config", ROOT / "config/settings.json"
 config.DATA_DIR = ROOT / "data"
 
-from core import agenda, consent, dock, eleven, eyes, fast, guard, hindi, history, mail, pointer, providers, redact, reminders, screen, tell, tools, voiceid, winutil  # noqa: E402
+from core import agenda, consent, dock, eleven, eyes, fast, guard, habits, hindi, history, mail, pointer, providers, redact, reminders, screen, tell, tools, voiceid, winutil  # noqa: E402
 
 _run = unittest.TestCase.run
 
@@ -27,6 +27,7 @@ def _from_the_start(self, result=None):
     """What one test left behind (a mail was read, something private was seen) is nothing to the next."""
     tools.ctx.private = tools.ctx.outside = tools.ctx.stranger = tools.ctx.unsure = False
     tools.ctx.mail = None
+    habits._save({})
     return _run(self, result)
 
 
@@ -2383,6 +2384,189 @@ class Day(unittest.TestCase):
                 a.task_due({"id": "x", "text": "gmail kholo", "at": "10:00", "run": run}, late)
         self.assertEqual(sent, ["gmail kholo"])
         self.assertEqual(said, ["subah 10 baje wala kaam reh gaya tha: gmail kholo.", "subah 10 baje ho gaye: gmail kholo."])
+
+
+class Habits(unittest.TestCase):
+    """What ROBOO learns by being used."""
+    OPEN = [("open_url", {"url": "https://docs.google.com/office"}, "Opened docs.google.com.")]
+
+    def at(self, day, clock="10:00"):
+        return dt.datetime.fromisoformat(f"2027-01-{day:02d}T{clock}")
+
+    def test_the_same_request_in_other_words(self):
+        k = lambda t: habits.key(t, "raj")
+        self.assertEqual(len({k(t) for t in ("Raj, zara office sheet khol do", "office sheet kholo", "office sheet open kar do")}), 1)
+        self.assertNotEqual(k("office sheet kholo"), k("office sheet band karo"))
+        for t in ("isko kholo", "dobara chalao", "kar do", "haan kar do", "aaj ki sheet kholo", "chrome incognito mein kholo", "kholo"):
+            self.assertEqual(k(t), "", t)
+
+    def test_learned_after_three_times(self):
+        got = [habits.note("office sheet kholo", self.OPEN, now=self.at(d)) for d in (4, 5, 6)]
+        self.assertEqual(got, [False, False, True])
+        self.assertEqual(habits.known("office sheet khol do", now=self.at(7)), [(n, a) for n, a, _ in self.OPEN])
+        self.assertIsNone(habits.known("office sheet kholo", now=self.at(6, "10:00").replace(second=30)))      # again at once: something is wrong
+        habits.forget("office sheet kholo")
+        self.assertIsNone(habits.known("office sheet kholo", now=self.at(7)))
+
+    def test_other_steps_start_again(self):
+        other = [("open_url", {"url": "https://example.com"}, "Opened.")]
+        for d, calls in ((4, self.OPEN), (5, self.OPEN), (6, other), (7, other)):
+            habits.note("office sheet kholo", calls, now=self.at(d))
+        self.assertIsNone(habits.known("office sheet kholo", now=self.at(8)))
+        for d, q in ((4, "kishore kumar hits"), (5, "lata old songs"), (6, "arijit sad")):      # the AI chose something each time
+            habits.note("koi gaana chalao", [("play_youtube", {"query": q}, "Playing.")], now=self.at(d))
+        self.assertIsNone(habits.known("koi gaana chalao", now=self.at(8)))
+
+    def test_asked_again_at_once_does_not_count(self):
+        for m in range(6):
+            habits.note("office sheet kholo", self.OPEN, now=self.at(4, f"10:0{m}"))
+        self.assertIsNone(habits.known("office sheet kholo", now=self.at(5)))
+
+    def test_what_is_never_learned(self):
+        for name, args, out in (("send_whatsapp", {"contact": "Anup", "message": "hi"}, "ok"), ("manage_files", {"action": "delete"}, "ok"), ("click", {"target": "Pay"}, "ok"),
+                                ("type_text", {"text": "x"}, "ok"), ("power", {"action": "shutdown"}, "ok"), ("close_app", {"name": "chrome"}, "ok"),
+                                ("open_app", {"name": "notepad", "write": "hello"}, "ok"), ("open_url", {"url": "https://a.b", "private": True}, "ok"),
+                                ("open_url", {"url": "https://a.b"}, "Failed: no"), ("open_url", {"url": "https://a.b/?token=abc123"}, "ok")):
+            for d in (4, 5, 6):
+                habits.note("office kaam kholo", [(name, args, out)], now=self.at(d))
+            self.assertEqual(habits.listed(), [], name)
+
+    def test_a_new_standing_instruction_means_learning_again(self):
+        from core import memory
+        for d in (4, 5, 6):
+            habits.note("office sheet kholo", self.OPEN, now=self.at(d))
+        with mock.patch.object(memory, "rules", lambda: ["office sheet hamesha Firefox mein kholna"]):
+            self.assertIsNone(habits.known("office sheet kholo", now=self.at(7)))
+        self.assertIsNotNone(habits.known("office sheet kholo", now=self.at(7)))
+
+    def test_a_habit_is_offered_once_a_day_and_never_after_no(self):
+        say = lambda d, c: (habits.note("office sheet kholo", self.OPEN, now=self.at(d, c)), habits.offer("office sheet kholo", now=self.at(d, c)))[1]
+        self.assertEqual([say(4, "10:02"), say(5, "09:50")], [None, None])
+        got = say(6, "10:10")
+        self.assertEqual((got["at"], got["repeat"], got["text"]), ("10:00", "weekdays", "office sheet kholo"))
+        self.assertIsNone(say(7, "10:00"))
+        self.assertIsNotNone(say(10, "10:00"))
+        habits.refuse(got["key"])
+        self.assertIsNone(say(13, "10:00"))
+
+    def test_no_habit_at_different_times(self):
+        for d, c in ((4, "09:00"), (5, "14:00"), (6, "20:00"), (7, "11:30")):
+            habits.note("office sheet kholo", self.OPEN, now=self.at(d, c))
+            self.assertIsNone(habits.offer("office sheet kholo", now=self.at(d, c)))
+
+
+class Learning(unittest.TestCase):
+    """The same in the whole assistant, with a pretend AI."""
+    def setUp(self):
+        import main
+        from core import plan
+        self.plan, self.events, self.asked, self.ran, self.answer = plan, [], [], [], "DONE"
+        plan.write_json(plan._FILE, [])
+        history.clear()
+        config.save({"nickname": "Nova", "provider": "ollama", "model": "m", "voice_enabled": False, "learn": True})
+        test = self
+
+        class AI(providers.Session):
+            def turns(self): return 0
+            def run(self, text, execute, emit, max_steps=8, quick=None, on_text=None):
+                test.asked.append(text)
+                execute("open_url", {"url": "https://docs.google.com/office"})
+                return test.answer
+
+        self.out = "Opened docs.google.com."
+        for p in (mock.patch.object(providers, "make_session", lambda c, s, t: AI(c, s, t)),
+                  mock.patch.object(tools, "execute", lambda n, a: self.ran.append(n) or self.out),
+                  mock.patch.object(tools, "show_result", lambda: "")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.a = main.Assistant(mock.Mock(push=self.events.append))
+        self.a.reset()
+
+    def say(self, text):
+        n = len(self.said())
+        self.a.submit(text)
+        for _ in range(100):
+            if len(self.said()) > n:
+                time.sleep(.05)
+                return self.said()[-1]
+            time.sleep(.05)
+        self.fail(f"no reply to {text}: {self.events[-5:]}")
+
+    def said(self):
+        return [e["text"] for e in self.events if e["type"] == "chat" and e["role"] == "assistant"]
+
+    def later(self, hours=24):
+        """As if that much time had gone by since everything that was noted."""
+        items = {}
+        for k, e in habits._load().items():
+            days = {(dt.date.fromisoformat(d) - dt.timedelta(hours=hours)).isoformat(): c for d, c in e["days"].items()}
+            items[k] = {**e, "at": e["at"] - hours * 3600, "asked_at": e.get("asked_at", 0) - hours * 3600, "days": days}
+        habits._save(items)
+
+    def three_days(self):
+        for i in range(3):
+            reply = self.say("meri office sheet kholo")
+            if i < 2:
+                self.later()
+        return reply
+
+    def test_then_without_the_ai(self):
+        reply = self.three_days()
+        self.assertEqual(len(self.asked), 3)
+        self.assertIn("khud kar doon?", reply)
+        self.later()
+        self.assertNotIn("khud kar doon", self.say("meri office sheet khol do"))
+        self.assertEqual((len(self.asked), len(self.ran)), (3, 4))
+
+    def test_yes_makes_a_task_and_no_does_not(self):
+        self.three_days()
+        self.assertIn("khud kar dunga", self.say("haan"))
+        t, = self.plan.every()
+        self.assertEqual((t["text"], t["run"]), ("meri office sheet kholo", True))
+        self.assertGreater(t["date"], dt.date.today().isoformat())            # not once more in a minute
+        self.assertEqual(len(self.asked), 3)
+
+    def test_no(self):
+        self.three_days()
+        self.assertIn("nahi poochunga", self.say("nahi"))
+        self.assertEqual(self.plan.every(), [])
+
+    def test_another_time_is_for_the_ai(self):
+        self.three_days()
+        self.say("haan par 9 baje karna")
+        self.assertEqual(self.plan.every(), [])
+        self.assertIn("you just asked about", self.asked[-1])
+
+    def test_a_failure_or_a_correction_unlearns(self):
+        self.three_days()
+        self.later()
+        self.out = "Failed: no such page."
+        self.say("meri office sheet kholo")
+        self.assertGreater(len(self.asked), 3)   # the AI took over
+        self.assertIsNone(habits.known("meri office sheet kholo"))
+        self.out = "Opened."
+        habits.forget("*")
+        self.three_days()
+        self.say("galat khola hai")
+        self.later()
+        self.assertIsNone(habits.known("meri office sheet kholo"))
+
+    def test_an_answer_is_not_lost(self):
+        self.answer = "Sheet mein aaj 4 kaam hain."
+        self.three_days()
+        self.assertEqual(habits.listed(), [])
+
+    def test_a_call_written_out_is_no_answer(self):
+        from main import Assistant, Turn
+        t = Turn("poki kholo")
+        self.assertTrue(Assistant._empty(t, "open_url(url:https://poki.com)"))
+        self.assertFalse(Assistant._empty(t, "print(x) likhne se x dikhta hai."))
+
+    def test_switched_off(self):
+        config.save({"learn": False})
+        self.a.reset()
+        self.three_days()
+        self.assertEqual(habits.listed(), [])
 
 
 class Words(unittest.TestCase):
