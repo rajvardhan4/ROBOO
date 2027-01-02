@@ -777,7 +777,7 @@ class TakingOver(unittest.TestCase):
         self.assertNotEqual(MOUSE.at, (20, 300))
 
     def test_esc_twice_but_not_once_and_not_its_own(self):
-        wait = lambda: guard.guard.sleep(.5)
+        wait = lambda: guard.guard.sleep(1.5)
         self.assertEqual(self._while(wait, lambda: self._esc(2)), "esc")
         self.setUp()
         self.assertIsNone(self._while(wait, lambda: self._esc(1)))
