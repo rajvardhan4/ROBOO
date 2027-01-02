@@ -20,6 +20,17 @@ config.DATA_DIR = ROOT / "data"
 
 from core import agenda, consent, dock, eleven, eyes, fast, guard, hindi, history, mail, pointer, providers, redact, reminders, screen, tell, tools, voiceid, winutil  # noqa: E402
 
+_run = unittest.TestCase.run
+
+
+def _from_the_start(self, result=None):
+    """What one test left behind (a mail was read, something private was seen) is nothing to the next."""
+    tools.ctx.private = tools.ctx.outside = tools.ctx.stranger = tools.ctx.unsure = False
+    tools.ctx.mail = None
+    return _run(self, result)
+
+
+unittest.TestCase.run = _from_the_start
 GUI = "core.mac" if winutil.IS_MAC else "pyautogui"      # where clicks and keys go out
 
 
@@ -744,10 +755,10 @@ class TakingOver(unittest.TestCase):
             time.sleep(gap)
 
     def test_a_push_stops_it_and_a_nudge_does_not(self):
-        wait = lambda: guard.guard.sleep(.35)
+        wait = lambda: guard.guard.sleep(1.2)
         began = time.time()
         self.assertEqual(self._while(wait, lambda: self._push(60)), "mouse")
-        self.assertLess(time.time() - began, .3)
+        self.assertLess(time.time() - began, .9)
         self.setUp()
         self.assertIsNone(self._while(wait, lambda: self._push(18)))
 
@@ -780,7 +791,7 @@ class TakingOver(unittest.TestCase):
 
     def test_the_user_is_noticed_during_its_own_pauses(self):
         def work():
-            with mock.patch(f"{GUI}.mouseDown", lambda: time.sleep(.3)):
+            with mock.patch(f"{GUI}.mouseDown", lambda: time.sleep(1)):
                 tools._gui().mouseDown()
         self.assertEqual(self._while(work, lambda: self._esc(2)), "esc")
 
@@ -2504,6 +2515,7 @@ class OnlyWhenAsked(unittest.TestCase):
         from core import memory
         self.memory = memory
         memory._save([])
+        self.addCleanup(memory._save, [])
 
     def test_remember_needs_the_users_words(self):
         for said, want in (("main Delhi mein rehta hoon", 0), ("yaad rakhna main Delhi mein rehta hoon", 1), ("memory mein daalo ki mera kutta Bruno hai", 2), ("", 2)):

@@ -212,7 +212,7 @@ def voices():
     subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(TMP / "a.mp3"), str(TMP / "a.wav")], check=True)
     pcm = np.frombuffer((TMP / "a.wav").read_bytes()[4096:], np.int16)
     got = []
-    l = voice.Listener(lambda v: None, lambda t, p, o: got.append(t), lambda s: None, lambda m: got.append("ERROR " + m))
+    l = voice.Listener(lambda v: None, lambda t, *more: got.append(t), lambda s: None, lambda m: got.append("ERROR " + m))
     l.auto, l.language = True, "en-US"
     threading.Thread(target=l._loop, daemon=True).start()
     for i in range(0, len(pcm) - 800, 800):
