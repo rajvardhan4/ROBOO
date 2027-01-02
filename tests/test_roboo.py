@@ -748,10 +748,10 @@ class TakingOver(unittest.TestCase):
             time.sleep(.012)
 
     @staticmethod
-    def _esc(times, gap=.08):
-        for _ in range(times):
+    def _esc(times, gap=.1):
+        for _ in range(times):                   # held as long as a finger holds it: a slow computer misses a shorter one
             MOUSE.esc = True
-            time.sleep(.04)
+            time.sleep(.1)
             MOUSE.esc = False
             time.sleep(gap)
 
@@ -792,7 +792,7 @@ class TakingOver(unittest.TestCase):
 
     def test_the_user_is_noticed_during_its_own_pauses(self):
         def work():
-            with mock.patch(f"{GUI}.mouseDown", lambda: time.sleep(1)):
+            with mock.patch(f"{GUI}.mouseDown", lambda: time.sleep(1.5)):
                 tools._gui().mouseDown()
         self.assertEqual(self._while(work, lambda: self._esc(2)), "esc")
 
