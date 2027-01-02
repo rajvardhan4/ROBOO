@@ -2386,6 +2386,16 @@ class Day(unittest.TestCase):
         self.assertEqual(said, ["subah 10 baje wala kaam reh gaya tha: gmail kholo.", "subah 10 baje ho gaye: gmail kholo."])
 
 
+@unittest.skipUnless(winutil.IS_WIN, "Windows only")
+class Floating(unittest.TestCase):
+    def test_a_floating_widget_is_not_the_window_the_user_was_in(self):
+        style = {1: (0x8, 0x14800000, (0, 0, 70, 40)), 2: (0x100, 0x17CF0000, (0, 0, 1900, 1000)), 3: (0x8, 0x14800000, (0, 0, 1920, 1080)), 4: (0x8, 0x14CF0000, (0, 0, 300, 300))}
+        u = mock.Mock(IsIconic=lambda h: 0, GetWindowLongW=lambda h, i: style[h][0 if i == -20 else 1], GetSystemMetrics=lambda i: (1920, 1080)[i])
+        for order, want in (([1, 2], 2), ([1, 3, 2], 3), ([1, 4, 2], 4), ([1], 1), ([], None)):      # a film in full screen and a pinned calculator do count
+            with mock.patch.multiple(winutil, _u=u, windows=lambda: order, foreground=lambda: 99, is_ours=lambda h: h == 99, box=lambda h: style[h][2]):
+                self.assertEqual(winutil.target(), want)
+
+
 class Habits(unittest.TestCase):
     """What ROBOO learns by being used."""
     OPEN = [("open_url", {"url": "https://docs.google.com/office"}, "Opened docs.google.com.")]

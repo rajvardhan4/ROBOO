@@ -87,7 +87,17 @@ def target():
     h = foreground()
     if h and not is_ours(h):
         return h
-    return next((w for w in windows() if IS_MAC or not _u.IsIconic(w)), None)
+    there = [w for w in windows() if IS_MAC or not _u.IsIconic(w)]
+    return next((w for w in there if not _widget(w)), there[0] if there else None)
+
+
+def _widget(hwnd) -> bool:
+    """A small thing that always floats above everything (a clock, a clipboard, a dock): in front of the
+    window the user was in, but not that window."""
+    if IS_MAC or not _u.GetWindowLongW(hwnd, -20) & 0x8 or _u.GetWindowLongW(hwnd, -16) & 0xC00000 == 0xC00000:
+        return False                             # not always on top, or with a title bar
+    l, t, r, b = box(hwnd)
+    return (r - l) * (b - t) < _u.GetSystemMetrics(0) * _u.GetSystemMetrics(1) / 4
 
 
 def focus(hwnd) -> bool:
